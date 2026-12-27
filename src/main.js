@@ -104,6 +104,20 @@ class SoundFX {
     this._tone(280, 520, 0.11, 'triangle', 0.055);
   }
 
+  playSplash() {
+    this._tone(210, 95, 0.14, 'sine', 0.065);
+    this._noise(0.22, 1100, 'bandpass', 0.08);
+  }
+
+  playWaterStep() {
+    this._noise(0.09, 1750, 'bandpass', 0.045);
+  }
+
+  playWaterRunSkim() {
+    this._tone(420, 620, 0.08, 'sine', 0.04);
+    this._noise(0.11, 2400, 'highpass', 0.045);
+  }
+
   playCollect() {
     this._tone(660, 880, 0.1, 'sine', 0.09);
     setTimeout(() => this._tone(880, 1320, 0.14, 'sine', 0.08), 65);
@@ -136,13 +150,13 @@ class SoundFX {
 const canvasMount = document.getElementById('canvas-mount');
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(COLORS.sky);
-scene.fog = new THREE.Fog(COLORS.fog, 30, 56);
+scene.fog = new THREE.Fog(COLORS.fog, 48, 92);
 
 const camera = new THREE.PerspectiveCamera(
   62,
   window.innerWidth / window.innerHeight,
   0.1,
-  120,
+  175,
 );
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -162,8 +176,8 @@ const sunLight = new THREE.DirectionalLight(COLORS.sun, 1.35);
 sunLight.castShadow = true;
 sunLight.shadow.mapSize.set(2048, 2048);
 sunLight.shadow.camera.near = 4;
-sunLight.shadow.camera.far = 95;
-const shadowExtent = 28;
+sunLight.shadow.camera.far = 140;
+const shadowExtent = 44;
 sunLight.shadow.camera.left = -shadowExtent;
 sunLight.shadow.camera.right = shadowExtent;
 sunLight.shadow.camera.top = shadowExtent;
@@ -210,6 +224,8 @@ const elAbDash = document.getElementById('ab-dash');
 const elAbDashText = document.getElementById('ab-dash-text');
 const elAbSmoke = document.getElementById('ab-smoke');
 const elAbSmokeText = document.getElementById('ab-smoke-text');
+const elAbWaterRun = document.getElementById('ab-waterrun');
+const elAbWaterRunText = document.getElementById('ab-waterrun-text');
 const elRestartBtn = document.getElementById('btn-restart');
 const elGameOverOverlay = document.getElementById('gameover-overlay');
 const elGameOverScore = document.getElementById('gameover-score');
@@ -266,13 +282,22 @@ function updateHud() {
   elScore.textContent = `${score}`;
   elCamera.textContent = player.cameraMode === 'third' ? '3rd Person [C]' : '1st Person [C]';
 
-  elSneak.classList.remove('active', 'hidden-shrub', 'climbing');
+  elSneak.classList.remove('active', 'hidden-shrub', 'climbing', 'wading', 'swimming', 'water-run');
   if (player.isHiddenInShrub) {
     elSneak.textContent = 'HIDDEN';
     elSneak.classList.add('hidden-shrub');
   } else if (player.isClimbing || player.isMantling) {
     elSneak.textContent = 'CLIMB';
     elSneak.classList.add('climbing');
+  } else if (player.waterState === 'water_running') {
+    elSneak.textContent = 'WATER RUN';
+    elSneak.classList.add('water-run');
+  } else if (player.waterState === 'swimming') {
+    elSneak.textContent = 'SWIM';
+    elSneak.classList.add('swimming');
+  } else if (player.waterState === 'wading') {
+    elSneak.textContent = 'WADE';
+    elSneak.classList.add('wading');
   } else {
     elSneak.textContent = 'SNEAK';
     elSneak.classList.toggle('active', player.isSneaking);
@@ -289,6 +314,19 @@ function updateHud() {
   const smokeOnCd = player.smokeCooldown > 0.05;
   elAbSmoke.classList.toggle('cooldown', smokeOnCd);
   elAbSmokeText.textContent = smokeOnCd ? `Smoke ${player.smokeCooldown.toFixed(1)}s` : 'Smoke [G]';
+
+  if (elAbWaterRun && elAbWaterRunText) {
+    const staminaPct = Math.round(
+      Math.max(0, Math.min(1, player.waterRunStamina / PLAYER.waterRunMaxDuration)) * 100,
+    );
+    elAbWaterRun.classList.toggle('cooldown', staminaPct < 20);
+    elAbWaterRunText.textContent =
+      player.waterState === 'water_running'
+        ? `Water Run ${staminaPct}%`
+        : staminaPct < 99
+          ? `Water Run ${staminaPct}%`
+          : 'Water Run';
+  }
 
   // Hearts display
   let heartsHtml = '';
@@ -344,6 +382,13 @@ Object.defineProperties(gameDebug, {
   isHiddenInShrub: { get: () => player.isHiddenInShrub, enumerable: true },
   isClimbing: { get: () => player.isClimbing || player.isMantling, enumerable: true },
   isDashing: { get: () => player.isDashing, enumerable: true },
+  waterState: { get: () => player.waterState || 'dry', enumerable: true },
+  biome: {
+    get: () => getBiomeAt(Math.floor(player.x), Math.floor(player.z), DEFAULT_SEED),
+    enumerable: true,
+  },
+  elevation: { get: () => Math.floor(player.y), enumerable: true },
+  waterCells: { get: () => world.getWaterCellCount(), enumerable: true },
   airJumpsLeft: { get: () => player.airJumpsLeft, enumerable: true },
   smokeCloudCount: { get: () => player.smokeClouds.length, enumerable: true },
   shrubCount: {
@@ -404,8 +449,10 @@ function animate(now) {
     entities.update(dt, player, null, true);
   }
 
+  world.updateWaterAnimation(entities.elapsed);
+
   // Keep directional sun shadow frustum centered on player
-  sunLight.position.set(player.x + 22, player.y + 36, player.z + 18);
+  sunLight.position.set(player.x + 28, player.y + 48, player.z + 22);
   sunLight.target.position.set(player.x, player.y, player.z);
   sunLight.target.updateMatrixWorld();
 

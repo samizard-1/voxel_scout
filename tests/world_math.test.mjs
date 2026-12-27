@@ -17,17 +17,24 @@ import {
   getBlockAt,
   getShrubAt,
   getTerrainHeight,
+  getTerrainInfo,
+  getWaterDepth,
   hasLineOfSight,
   isBlockSolidAt,
   isSegmentBlockedBySmoke,
+  isWaterAt,
   segmentIntersectsSphere,
   worldToChunk,
 } from '../src/world_math.js';
 
-test('terrain height stays strictly within configured bounds [0, 5]', () => {
+test('terrain height spans lowlands, foothills, mountains, and submerged water basins within bounds', () => {
   const seenHeights = new Set();
-  for (let z = -64; z <= 64; z += 2) {
-    for (let x = -64; x <= 64; x += 2) {
+  let sawWater = false;
+  let sawFoothill = false;
+  let sawMountain = false;
+
+  for (let z = -160; z <= 160; z += 4) {
+    for (let x = -160; x <= 160; x += 4) {
       const h = getTerrainHeight(x, z, DEFAULT_SEED);
       assert.ok(Number.isInteger(h), `height should be an integer, got ${h}`);
       assert.ok(
@@ -35,9 +42,15 @@ test('terrain height stays strictly within configured bounds [0, 5]', () => {
         `height ${h} out of [${TERRAIN.minHeight}, ${TERRAIN.maxHeight}] at (${x}, ${z})`,
       );
       seenHeights.add(h);
+      if (h < TERRAIN.seaLevel) sawWater = true;
+      if (h >= TERRAIN.foothillHeight && h < TERRAIN.mountainHeight) sawFoothill = true;
+      if (h >= TERRAIN.mountainHeight) sawMountain = true;
     }
   }
-  assert.ok(seenHeights.size >= 3, 'terrain should produce varied terraced heights');
+  assert.ok(seenHeights.size >= 12, `terrain should produce wide vertical relief, got ${seenHeights.size} levels`);
+  assert.ok(sawWater, 'terrain should generate submerged water basins below sea level');
+  assert.ok(sawFoothill, 'terrain should generate foothills');
+  assert.ok(sawMountain, 'terrain should generate mountain peaks');
 });
 
 test('chunk generation is strictly deterministic across cache resets', () => {
@@ -112,10 +125,95 @@ test('worldToChunk and biome lookup handle negative coordinates cleanly', () => 
   assert.deepEqual(worldToChunk(-1, -1), { cx: -1, cz: -1 });
   assert.deepEqual(worldToChunk(-CHUNK_SIZE, -CHUNK_SIZE - 1), { cx: -1, cz: -2 });
 
-  const validBiomes = new Set(['meadow', 'ruins', 'canyon']);
-  for (let i = -50; i <= 50; i += 10) {
-    assert.ok(validBiomes.has(getBiomeAt(i, -i, DEFAULT_SEED)));
+  const validBiomes = new Set([
+    'ocean',
+    'beach',
+    'meadow',
+    'ruins',
+    'canyon',
+    'foothills',
+    'alpine',
+  ]);
+  const seenBiomes = new Set();
+  for (let z = -160; z <= 160; z += 8) {
+    for (let x = -160; x <= 160; x += 8) {
+      const b = getBiomeAt(x, z, DEFAULT_SEED);
+      assert.ok(validBiomes.has(b), `unexpected biome ${b}`);
+      seenBiomes.add(b);
+    }
   }
+  assert.ok(seenBiomes.size >= 6, `expected diverse biomes, only saw: ${Array.from(seenBiomes).join(', ')}`);
+});
+
+test('water blocks are non-solid, rivers/lakes/oceans exist, and NPCs/traps/shrubs stay on dry land', () => {
+  let sawWaterCell = false;
+  let sawBridge = false;
+  let sawTree = false;
+  let sawReed = false;
+
+  for (let cz = -3; cz <= 3; cz++) {
+    for (let cx = -3; cx <= 3; cx++) {
+      const chunk = generateChunkData(cx, cz, DEFAULT_SEED);
+
+      if (chunk.waterCells.length > 0) {
+        sawWaterCell = true;
+        const wc = chunk.waterCells[0];
+        const expectedDepth = TERRAIN.seaLevel - wc.bottomY;
+        assert.equal(getWaterDepth(wc.x, wc.z, DEFAULT_SEED), expectedDepth);
+        assert.equal(isWaterAt(wc.x, TERRAIN.seaLevel, wc.z, DEFAULT_SEED), true);
+        // Unless bridged right on this cell, water at sea level must be WATER and non-solid
+        if (!chunk.bridgeTops.has(`${wc.lx},${wc.lz}`)) {
+          assert.equal(getBlockAt(wc.x, TERRAIN.seaLevel, wc.z, DEFAULT_SEED), BLOCK_TYPES.WATER);
+          assert.equal(isBlockSolidAt(wc.x, TERRAIN.seaLevel, wc.z, DEFAULT_SEED), false);
+        }
+      }
+
+      if (chunk.bridges.length > 0) {
+        sawBridge = true;
+        for (const b of chunk.bridges) {
+          for (const cell of b.cells) {
+            assert.equal(getBlockAt(cell.x, cell.y, cell.z, DEFAULT_SEED), BLOCK_TYPES.BRIDGE);
+            assert.equal(isBlockSolidAt(cell.x, cell.y, cell.z, DEFAULT_SEED), true);
+          }
+        }
+      }
+
+      if (chunk.trees.length > 0) sawTree = true;
+      if (chunk.reeds.length > 0) {
+        sawReed = true;
+        const reed = chunk.reeds[0];
+        assert.equal(getBlockAt(reed.x, reed.y, reed.z, DEFAULT_SEED), BLOCK_TYPES.REED);
+        assert.equal(isBlockSolidAt(reed.x, reed.y, reed.z, DEFAULT_SEED), false);
+      }
+
+      // Traps, shrubs, and NPC waypoints must rest on dry ground (>= seaLevel)
+      for (const trap of chunk.traps) {
+        const tx = Math.floor(trap.x ?? trap.x1);
+        const tz = Math.floor(trap.z ?? trap.z1);
+        assert.ok(
+          getTerrainHeight(tx, tz, DEFAULT_SEED) >= TERRAIN.seaLevel,
+          `trap ${trap.id} should not spawn underwater`,
+        );
+      }
+      for (const shrub of chunk.shrubs) {
+        assert.ok(
+          getTerrainHeight(shrub.x, shrub.z, DEFAULT_SEED) >= TERRAIN.seaLevel,
+          `shrub at (${shrub.x}, ${shrub.z}) should not spawn underwater`,
+        );
+      }
+      for (const npc of chunk.npcs) {
+        for (const wp of npc.waypoints) {
+          const info = getTerrainInfo(Math.floor(wp.x), Math.floor(wp.z), DEFAULT_SEED);
+          assert.equal(info.isWater, false, `NPC ${npc.id} waypoint must be on dry land`);
+        }
+      }
+    }
+  }
+
+  assert.ok(sawWaterCell, 'expected water cells within 7x7 starting region');
+  assert.ok(sawBridge, 'expected procedural bridges across narrow water crossings');
+  assert.ok(sawTree, 'expected biome-appropriate trees');
+  assert.ok(sawReed, 'expected shoreline reeds');
 });
 
 test('hasLineOfSight returns true in open space and false when occluded by a solid block', () => {

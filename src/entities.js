@@ -438,9 +438,11 @@ export class EntityManager {
 
       const vx = originX + dx * hitDist;
       const vz = originZ + dz * hitDist;
-      // Keep cone hovering slightly above local terrain without dipping into slopes
+      // Keep cone hovering slightly above local terrain or water surface without dipping underwater
       const localGround = this.world.getGroundY(vx, vz);
-      const vy = Math.min(npc.y + 0.85, Math.max(npc.y - 0.6, localGround)) + 0.14;
+      const waterTop = this.world.getWaterSurfaceY ? this.world.getWaterSurfaceY() : 0;
+      const surfaceY = Math.max(localGround, waterTop);
+      const vy = Math.min(npc.y + 0.85, Math.max(npc.y - 0.6, surfaceY)) + 0.14;
 
       const idx = (i + 1) * 3;
       arr[idx] = vx;
@@ -733,9 +735,11 @@ export class EntityManager {
           const nx = npc.x + (dx / dist) * step;
           const nz = npc.z + (dz / dist) * step;
           const nextGround = this.world.getGroundY(nx, nz);
+          const nextWaterDepth = this.world.getWaterDepthAt ? this.world.getWaterDepthAt(nx, nz) : 0;
 
-          // Step only if unobstructed and height step <= 1 block
+          // Step only if dry (or bridged), unobstructed, and height step <= 1 block
           if (
+            nextWaterDepth === 0 &&
             Math.abs(nextGround - npc.y) <= 1 &&
             !this.world.isSolid(nx, nextGround + 0.5, nz) &&
             !this.world.isSolid(nx, nextGround + 1.4, nz)

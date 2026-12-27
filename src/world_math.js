@@ -10,7 +10,7 @@ import {
   TERRAIN,
 } from './config.js';
 
-const MAX_CACHE_ENTRIES = 160;
+const MAX_CACHE_ENTRIES = 240;
 const chunkDataCache = new Map();
 
 export function chunkKey(cx, cz) {
@@ -52,6 +52,19 @@ function lerp(a, b, t) {
   return a + (b - a) * t;
 }
 
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function smoothstep(edge0, edge1, x) {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function stretch01(v, low = 0.24, high = 0.76) {
+  return clamp((v - low) / (high - low), 0, 1);
+}
+
 export function valueNoise2D(x, z, seed = DEFAULT_SEED) {
   const xi = Math.floor(x);
   const zi = Math.floor(z);
@@ -87,21 +100,201 @@ export function fbm2D(x, z, seed = DEFAULT_SEED, octaves = 3) {
   return total / norm;
 }
 
+function ridgedFbm2D(x, z, seed = DEFAULT_SEED, octaves = 3) {
+  let total = 0;
+  let amplitude = 1;
+  let frequency = 1;
+  let norm = 0;
+
+  for (let i = 0; i < octaves; i++) {
+    const n = valueNoise2D(x * frequency, z * frequency, seed + i * 1597);
+    const r = 1 - Math.abs(n * 2 - 1);
+    total += r * r * amplitude;
+    norm += amplitude;
+    amplitude *= 0.5;
+    frequency *= 2;
+  }
+
+  return total / norm;
+}
+
+/**
+ * Pure domain-warped geological terrain field:
+ * - Continentalness separates oceans, sunlit coasts, lowlands, pine foothills, and alpine mountains
+ * - Ridged noise builds climbable terraced mountain ridges & foothills
+ * - Inland lake basins and warped river channels carve lakes, valleys, and gorges
+ * - Gentle spawn-zone blend keeps chunk (0,0) dry and playable with vistas nearby
+ */
+export function getTerrainInfo(wx, wz, seed = DEFAULT_SEED) {
+  const bx = Math.floor(wx);
+  const bz = Math.floor(wz);
+
+  // Domain warp so coastlines, mountain ranges, and rivers curve organically
+  const warpX = (fbm2D(bx * 0.014 + 13.7, bz * 0.014 - 9.2, seed + 1301, 2) - 0.5) * 26;
+  const warpZ = (fbm2D(bx * 0.014 - 21.4, bz * 0.014 + 17.8, seed + 2609, 2) - 0.5) * 26;
+  const ux = bx + warpX;
+  const uz = bz + warpZ;
+
+  // 1. Macro continentalness [0..1] (oceans -> coast -> plains -> foothills -> mountains)
+  const contRaw = fbm2D(ux * 0.0115 + 4.3, uz * 0.0115 - 6.1, seed + 101, 3);
+  const cont = stretch01(contRaw, 0.25, 0.75);
+
+  // 2. Ridged mountain & foothill relief [0..1]
+  const ridge = clamp(ridgedFbm2D(ux * 0.021 - 8.4, uz * 0.021 + 12.6, seed + 2027, 3), 0, 1);
+  const detail = fbm2D(bx * 0.048, bz * 0.048, seed + 4099, 2);
+
+  // 3. Regional climate (meadow / ruins / canyon in lowlands)
+  const climate = stretch01(
+    fbm2D(ux * 0.016 + 31.7, uz * 0.016 - 17.3, seed + 7919, 2),
+    0.25,
+    0.75,
+  );
+
+  // 4. Base elevation curve from continentalness + mountain ridge amplification
+  let rawH;
+  if (cont < 0.27) {
+    // Ocean basin rising smoothly toward coastline
+    const t = smoothstep(0.05, 0.27, cont);
+    rawH = lerp(0.5, TERRAIN.seaLevel - 0.4, t) + (detail - 0.5) * 1.4;
+  } else if (cont < 0.37) {
+    // Coastline & sunlit beaches
+    const t = smoothstep(0.27, 0.37, cont);
+    rawH = lerp(TERRAIN.seaLevel - 0.4, TERRAIN.seaLevel + 1.4, t) + (detail - 0.5) * 0.8;
+  } else if (cont < 0.58) {
+    // Rolling lowland valleys (meadows, sunlit ruins, canyon floors)
+    const t = smoothstep(0.37, 0.58, cont);
+    rawH = lerp(TERRAIN.seaLevel + 1.1, TERRAIN.foothillHeight - 0.5, t) + (detail - 0.5) * 2.2;
+  } else if (cont < 0.76) {
+    // Foothills & terraced highlands
+    const t = smoothstep(0.58, 0.76, cont);
+    const foothillLift = lerp(0.5, 5.8, t) * (0.55 + ridge * 0.65);
+    rawH = TERRAIN.foothillHeight - 0.8 + foothillLift + (detail - 0.5) * 1.8;
+  } else {
+    // Dramatic alpine mountain ranges
+    const t = smoothstep(0.76, 0.98, cont);
+    const peakLift = lerp(5.2, 13.8, t) * (0.48 + ridge * 0.85);
+    rawH = TERRAIN.foothillHeight + 0.5 + peakLift + (detail - 0.5) * 1.4;
+  }
+
+  // 5. Inland lake basins in lowland/midland areas
+  const lakeField = stretch01(
+    fbm2D(ux * 0.023 - 15.2, uz * 0.023 + 27.9, seed + 6133, 2),
+    0.25,
+    0.75,
+  );
+  let isLake = false;
+  if (cont >= 0.34 && cont <= 0.68 && lakeField < 0.22) {
+    const lakeT = smoothstep(0.22, 0.06, lakeField);
+    const lakeBed = lerp(TERRAIN.seaLevel - 0.8, TERRAIN.seaLevel - 3.0, lakeT);
+    rawH = lerp(rawH, lakeBed, lakeT * 0.92);
+    if (lakeT > 0.3) isLake = true;
+  }
+
+  // 6. Domain-warped carved rivers & gorges
+  const riverField = fbm2D(ux * 0.0125 + 41.2, uz * 0.0125 - 29.6, seed + 5113, 2);
+  const riverDist = Math.abs(riverField - 0.5);
+  const riverWidth = 0.036;
+  const valleyWidth = 0.088;
+  let isRiver = false;
+
+  if (cont > 0.24 && riverDist < valleyWidth) {
+    // Carve valley banks down toward river level (creating canyon gorges in foothills/mountains)
+    const valleyT = smoothstep(valleyWidth, riverWidth, riverDist);
+    const bankTarget = TERRAIN.seaLevel + 1.2 + Math.max(0, cont - 0.6) * 2.5;
+    rawH = lerp(rawH, Math.min(rawH, bankTarget), valleyT * 0.68);
+
+    if (riverDist < riverWidth) {
+      const chanT = smoothstep(riverWidth, 0.008, riverDist);
+      const bedTarget = lerp(TERRAIN.seaLevel - 0.8, TERRAIN.seaLevel - 2.3, chanT);
+      rawH = lerp(rawH, bedTarget, chanT * 0.96);
+      if (chanT > 0.35) isRiver = true;
+    }
+  }
+
+  // 7. Keep spawn plateau dry and navigable while preserving nearby scenic terrain
+  const sdx = bx + 0.5 - SPAWN.x;
+  const sdz = bz + 0.5 - SPAWN.z;
+  const spawnDist = Math.hypot(sdx, sdz);
+  if (spawnDist < 15) {
+    const safeT = smoothstep(15, 7, spawnDist);
+    const spawnFloor = TERRAIN.seaLevel + 1.2 + (detail - 0.5) * 0.9;
+    rawH = lerp(rawH, spawnFloor, safeT);
+    if (safeT > 0.5) {
+      isLake = false;
+      isRiver = false;
+    }
+  }
+
+  // Subtle climbable terracing on high mountain slopes so shinobi wall-climb reaches ledges naturally
+  if (rawH > TERRAIN.foothillHeight + 1) {
+    const above = rawH - TERRAIN.foothillHeight;
+    const stepSize = 2.0;
+    const terraced =
+      TERRAIN.foothillHeight +
+      Math.floor(above / stepSize) * stepSize +
+      smoothstep(0.25, 0.85, (above % stepSize) / stepSize) * stepSize;
+    rawH = lerp(rawH, terraced, 0.35);
+  }
+
+  const height = clamp(Math.round(rawH), TERRAIN.minHeight, TERRAIN.maxHeight);
+  const isWater = height < TERRAIN.seaLevel;
+  const waterDepth = isWater ? TERRAIN.seaLevel - height : 0;
+  const isOcean = isWater && cont < 0.31 && !isRiver && !isLake;
+
+  // Determine elevation + hydrology + climate biome
+  let biome;
+  if (isOcean) {
+    biome = 'ocean';
+  } else if (height >= TERRAIN.mountainHeight) {
+    biome = 'alpine';
+  } else if (height >= TERRAIN.foothillHeight) {
+    biome = climate > 0.72 && height < TERRAIN.mountainHeight - 1 ? 'canyon' : 'foothills';
+  } else if (isWater) {
+    biome = 'beach';
+  } else if (height === TERRAIN.seaLevel && (cont < 0.38 || isRiver || isLake || lakeField < 0.28 || riverDist < 0.055)) {
+    biome = 'beach';
+  } else if (climate < 0.44) {
+    biome = 'meadow';
+  } else if (climate < 0.72) {
+    biome = 'ruins';
+  } else {
+    biome = 'canyon';
+  }
+
+  return {
+    height,
+    biome,
+    isWater,
+    waterDepth,
+    isRiver: isWater && isRiver,
+    isLake: isWater && isLake,
+    isOcean,
+    continentalness: cont,
+    ridge,
+  };
+}
+
 export function getBiomeAt(wx, wz, seed = DEFAULT_SEED) {
-  const n = fbm2D(wx * 0.022 + 31.7, wz * 0.022 - 17.3, seed + 7919, 2);
-  if (n < 0.44) return 'meadow';
-  if (n < 0.64) return 'ruins';
-  return 'canyon';
+  return getTerrainInfo(wx, wz, seed).biome;
 }
 
 export function getTerrainHeight(wx, wz, seed = DEFAULT_SEED) {
-  const bx = Math.floor(wx);
-  const bz = Math.floor(wz);
-  const n = fbm2D(bx * 0.042, bz * 0.042, seed, 3);
-  // Map smoothly onto [minHeight, maxHeight] with gentle terraced plateaus
-  const span = TERRAIN.maxHeight - TERRAIN.minHeight;
-  const raw = Math.round(n * (span + 0.6) - 0.3);
-  return Math.max(TERRAIN.minHeight, Math.min(TERRAIN.maxHeight, raw));
+  return getTerrainInfo(wx, wz, seed).height;
+}
+
+export function getWaterDepth(wx, wz, seed = DEFAULT_SEED) {
+  const h = getTerrainHeight(wx, wz, seed);
+  return h < TERRAIN.seaLevel ? TERRAIN.seaLevel - h : 0;
+}
+
+export function isWaterAt(wx, wy, wz, seed = DEFAULT_SEED) {
+  const by = Math.floor(wy);
+  const h = getTerrainHeight(wx, wz, seed);
+  return h < TERRAIN.seaLevel && by > h && by <= TERRAIN.seaLevel;
+}
+
+export function getWaterSurfaceY() {
+  return TERRAIN.seaLevel + 0.78;
 }
 
 function isNearSpawn(wx, wz) {
@@ -115,8 +308,8 @@ function localBlockKey(lx, y, lz) {
 }
 
 /**
- * Deterministically generates terrain heights, biomes, cover blocks,
- * traps, collectibles, and patrolling NPC definitions for a chunk.
+ * Deterministically generates terrain heights, biomes, water columns, bridges,
+ * trees/boulders/reeds, cover blocks, traps, collectibles, and patrolling NPCs for a chunk.
  */
 export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
   const cacheId = `${seed}:${cx},${cz}`;
@@ -127,33 +320,52 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
   const baseZ = cz * CHUNK_SIZE;
   const heights = new Int8Array(CHUNK_SIZE * CHUNK_SIZE);
   const biomes = new Array(CHUNK_SIZE * CHUNK_SIZE);
+  const waterCells = [];
 
   for (let lz = 0; lz < CHUNK_SIZE; lz++) {
     for (let lx = 0; lx < CHUNK_SIZE; lx++) {
       const wx = baseX + lx;
       const wz = baseZ + lz;
       const idx = lz * CHUNK_SIZE + lx;
-      heights[idx] = getTerrainHeight(wx, wz, seed);
-      biomes[idx] = getBiomeAt(wx, wz, seed);
+      const info = getTerrainInfo(wx, wz, seed);
+      heights[idx] = info.height;
+      biomes[idx] = info.biome;
+      if (info.isWater) {
+        waterCells.push({
+          lx,
+          lz,
+          x: wx,
+          z: wz,
+          bottomY: info.height,
+          depth: info.waterDepth,
+          isOcean: info.isOcean,
+        });
+      }
     }
   }
 
   const heightAt = (lx, lz) => heights[lz * CHUNK_SIZE + lx];
   const biomeAt = (lx, lz) => biomes[lz * CHUNK_SIZE + lx];
+  const isDryLocal = (lx, lz) => heightAt(lx, lz) >= TERRAIN.seaLevel;
 
-  const occupied = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE); // 1 = obstacle, 2 = trap/feature, 3 = shrub
+  // 0 = free, 1 = solid obstacle/tree/boulder, 2 = trap/bridge, 3 = shrub/reed
+  const occupied = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
   const coverMap = new Map();
   const coverBlocks = [];
+  const bridgeTops = new Map(); // `${lx},${lz}` -> top walkable Y (blockY + 1)
   const shrubMap = new Map();
   const shrubs = [];
+  const reedMap = new Map();
+  const reeds = [];
 
   const isCellInsideMargin = (lx, lz, margin = 1) =>
     lx >= margin && lx < CHUNK_SIZE - margin && lz >= margin && lz < CHUNK_SIZE - margin;
 
-  const canPlaceFootprint = (cells, pad = 1) => {
+  const canPlaceFootprint = (cells, pad = 1, requireDry = true) => {
     for (const [lx, lz] of cells) {
       if (!isCellInsideMargin(lx, lz, 1)) return false;
       if (isNearSpawn(baseX + lx, baseZ + lz)) return false;
+      if (requireDry && !isDryLocal(lx, lz)) return false;
       for (let dz = -pad; dz <= pad; dz++) {
         for (let dx = -pad; dx <= pad; dx++) {
           const nx = lx + dx;
@@ -166,11 +378,12 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     return true;
   };
 
-  const addCoverBlock = (lx, y, lz, type) => {
+  const addCoverBlock = (lx, y, lz, type, extra = null) => {
+    if (lx < 0 || lx >= CHUNK_SIZE || lz < 0 || lz >= CHUNK_SIZE) return;
     const key = localBlockKey(lx, y, lz);
     if (coverMap.has(key)) return;
     coverMap.set(key, type);
-    coverBlocks.push({
+    const entry = {
       lx,
       lz,
       x: baseX + lx,
@@ -178,13 +391,135 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
       z: baseZ + lz,
       type,
       biome: biomeAt(lx, lz),
-    });
+    };
+    if (extra) Object.assign(entry, extra);
+    coverBlocks.push(entry);
   };
 
   const rng = createRng(hash2D(cx, cz, seed ^ 0x517cc1b7));
 
-  // 1. Place deterministic cover structures (low walls, hedges, pillars, arches)
-  const structureCount = 4 + Math.floor(rng() * 3); // 4..6 structures per chunk
+  // 0. Procedural Bridges & Stepping Stones across narrow water channels (rivers & coves)
+  const bridges = [];
+  if (waterCells.length >= 4 && waterCells.length < CHUNK_SIZE * CHUNK_SIZE - 8) {
+    const tryBridgeAxis = (horiz) => {
+      const scanLines = [];
+      for (let line = 3; line <= CHUNK_SIZE - 4; line += 2) {
+        scanLines.push(line);
+      }
+      // Shuffle scan lines deterministically
+      for (let i = scanLines.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        const tmp = scanLines[i];
+        scanLines[i] = scanLines[j];
+        scanLines[j] = tmp;
+      }
+
+      for (const line of scanLines) {
+        // Find a contiguous water span of 2..7 blocks bounded by dry banks on both ends
+        let spanStart = -1;
+        for (let pos = 1; pos < CHUNK_SIZE - 1; pos++) {
+          const lx = horiz ? pos : line;
+          const lz = horiz ? line : pos;
+          const isWater = !isDryLocal(lx, lz);
+
+          if (isWater && spanStart === -1) {
+            const prevLx = horiz ? pos - 1 : line;
+            const prevLz = horiz ? line : pos - 1;
+            const bankH = heightAt(prevLx, prevLz);
+            if (bankH >= TERRAIN.seaLevel && bankH <= TERRAIN.seaLevel + 2) {
+              spanStart = pos;
+            }
+          } else if (!isWater && spanStart !== -1) {
+            const spanEnd = pos - 1;
+            const spanLen = spanEnd - spanStart + 1;
+            const bankEndH = heightAt(lx, lz);
+            const bankStartH = heightAt(horiz ? spanStart - 1 : line, horiz ? line : spanStart - 1);
+
+            if (
+              spanLen >= 2 &&
+              spanLen <= 7 &&
+              bankEndH >= TERRAIN.seaLevel &&
+              bankEndH <= TERRAIN.seaLevel + 2 &&
+              Math.abs(bankEndH - bankStartH) <= 1
+            ) {
+              // Build bridge deck flush with lower shore (at least seaLevel)
+              const deckY = Math.max(TERRAIN.seaLevel, Math.min(bankStartH, bankEndH));
+              let deckWidth = spanLen >= 3 ? 2 : 1;
+
+              const laneFits = (wOffset) => {
+                for (let p = spanStart; p <= spanEnd; p++) {
+                  const bx = horiz ? p : line + wOffset;
+                  const bz = horiz ? line + wOffset : p;
+                  if (bx <= 0 || bx >= CHUNK_SIZE - 1 || bz <= 0 || bz >= CHUNK_SIZE - 1) return false;
+                  if (occupied[bz * CHUNK_SIZE + bx] !== 0) return false;
+                  if (heightAt(bx, bz) >= deckY) return false;
+                }
+                return true;
+              };
+
+              let canBuild = laneFits(0);
+              if (canBuild && deckWidth === 2 && !laneFits(1)) {
+                deckWidth = 1;
+              }
+
+              if (canBuild) {
+                const cells = [];
+                for (let p = spanStart; p <= spanEnd; p++) {
+                  for (let w = 0; w < deckWidth; w++) {
+                    const bx = horiz ? p : line + w;
+                    const bz = horiz ? line + w : p;
+                    const bedH = heightAt(bx, bz);
+                    addCoverBlock(bx, deckY, bz, BLOCK_TYPES.BRIDGE, { axis: horiz ? 'x' : 'z' });
+                    bridgeTops.set(`${bx},${bz}`, deckY + 1);
+                    occupied[bz * CHUNK_SIZE + bx] = 2;
+                    cells.push({ x: baseX + bx, y: deckY, z: baseZ + bz });
+
+                    // Corner support pilings into riverbed at bridge ends
+                    if ((p === spanStart || p === spanEnd) && bedH < deckY) {
+                      for (let py = bedH + 1; py < deckY; py++) {
+                        addCoverBlock(bx, py, bz, BLOCK_TYPES.WOOD, { isPiling: true });
+                      }
+                    }
+                  }
+                }
+
+                // Mark shore entry cells so obstacles don't block bridge approaches
+                const startEntryX = horiz ? spanStart - 1 : line;
+                const startEntryZ = horiz ? line : spanStart - 1;
+                const endEntryX = horiz ? spanEnd + 1 : line;
+                const endEntryZ = horiz ? line : spanEnd + 1;
+                if (occupied[startEntryZ * CHUNK_SIZE + startEntryX] === 0) {
+                  occupied[startEntryZ * CHUNK_SIZE + startEntryX] = 2;
+                }
+                if (occupied[endEntryZ * CHUNK_SIZE + endEntryX] === 0) {
+                  occupied[endEntryZ * CHUNK_SIZE + endEntryX] = 2;
+                }
+
+                bridges.push({
+                  axis: horiz ? 'x' : 'z',
+                  deckY,
+                  width: deckWidth,
+                  length: spanLen,
+                  cells,
+                });
+                return true;
+              }
+            }
+            spanStart = -1;
+          }
+        }
+      }
+      return false;
+    };
+
+    const firstHoriz = rng() < 0.5;
+    if (!tryBridgeAxis(firstHoriz)) {
+      tryBridgeAxis(!firstHoriz);
+    }
+  }
+
+  // 1. Place deterministic cover structures (low walls, hedges, pillars, arches) on dry land
+  const structureCount = 3 + Math.floor(rng() * 3); // 3..5 structures per dry chunk
   for (let s = 0; s < structureCount; s++) {
     const roll = rng();
     const horiz = rng() < 0.5;
@@ -202,7 +537,7 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
           [lx + dx * 2, lz + dz * 2],
           [lx + dx * 3, lz + dz * 3],
         ];
-        if (!canPlaceFootprint(foot, 1)) continue;
+        if (!canPlaceFootprint(foot, 1, true)) continue;
         const h0 = heightAt(lx, lz);
         const h3 = heightAt(lx + dx * 3, lz + dz * 3);
         const h1 = heightAt(lx + dx, lz + dz);
@@ -226,7 +561,7 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
       for (let attempt = 0; attempt < 12; attempt++) {
         const lx = 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
         const lz = 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
-        if (!canPlaceFootprint([[lx, lz]], 1)) continue;
+        if (!canPlaceFootprint([[lx, lz]], 1, true)) continue;
         const h = heightAt(lx, lz);
         for (let y = h + 1; y <= h + 3; y++) {
           addCoverBlock(lx, y, lz, BLOCK_TYPES.PILLAR);
@@ -243,7 +578,7 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
         const lz = 2 + Math.floor(rng() * (CHUNK_SIZE - 6));
         const cells = [];
         for (let i = 0; i < len; i++) cells.push([lx + dx * i, lz + dz * i]);
-        if (!canPlaceFootprint(cells, 1)) continue;
+        if (!canPlaceFootprint(cells, 1, true)) continue;
 
         let minH = 99;
         let maxH = -99;
@@ -264,14 +599,16 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
         break;
       }
     } else {
-      // Hedge (2..4 blocks long, 2 blocks tall)
+      // Hedge (2..4 blocks long, 2 blocks tall; skip alpine snow/beach sand)
       const len = 2 + Math.floor(rng() * 3);
       for (let attempt = 0; attempt < 12; attempt++) {
         const lx = 2 + Math.floor(rng() * (CHUNK_SIZE - 6));
         const lz = 2 + Math.floor(rng() * (CHUNK_SIZE - 6));
         const cells = [];
         for (let i = 0; i < len; i++) cells.push([lx + dx * i, lz + dz * i]);
-        if (!canPlaceFootprint(cells, 1)) continue;
+        if (!canPlaceFootprint(cells, 1, true)) continue;
+        const b0 = biomeAt(lx, lz);
+        if (b0 === 'alpine' || b0 === 'beach') continue;
 
         for (const [cx0, cz0] of cells) {
           const ch = heightAt(cx0, cz0);
@@ -284,17 +621,150 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     }
   }
 
-  // Helper to check walkable cells for traps, collectibles, and NPC patrol paths
+  // 1b. Biome- & Altitude-Specific Natural Scenery Props (Trees, Boulders, Shoreline Reeds)
+  const trees = [];
+  const treeTargetCount = 3 + Math.floor(rng() * 4); // 3..6 trees attempted per chunk
+  for (let t = 0; t < treeTargetCount; t++) {
+    for (let attempt = 0; attempt < 14; attempt++) {
+      // Keep margin >= 2 so 3x3 canopies remain cleanly inside this chunk
+      const lx = 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
+      const lz = 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
+      if (!canPlaceFootprint([[lx, lz]], 2, true)) continue;
+
+      const h = heightAt(lx, lz);
+      const b = biomeAt(lx, lz);
+      if (b === 'ocean' || b === 'beach' || b === 'canyon') continue;
+      if (h >= TERRAIN.snowHeight) continue; // Above timberline on snowy peaks
+      if (b === 'ruins' && rng() < 0.45) continue;
+
+      const isPine = b === 'foothills' || b === 'alpine' || (b === 'meadow' && h >= TERRAIN.foothillHeight - 1);
+      const trunkHeight = isPine ? 3 + Math.floor(rng() * 2) : 3;
+
+      for (let y = h + 1; y <= h + trunkHeight; y++) {
+        addCoverBlock(lx, y, lz, BLOCK_TYPES.WOOD, { treeStyle: isPine ? 'pine' : 'oak' });
+      }
+
+      if (isPine) {
+        // Tiered conical pine foliage starting at h + 3 so player walks underneath cleanly
+        const baseLeafY = h + 3;
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dz === 0 && baseLeafY <= h + trunkHeight) continue;
+            addCoverBlock(lx + dx, baseLeafY, lz + dz, BLOCK_TYPES.LEAVES, {
+              treeStyle: 'pine',
+              highlight: Math.abs(dx) + Math.abs(dz) === 1,
+            });
+          }
+        }
+        // Mid cross layer
+        const midY = baseLeafY + 1;
+        for (const [dx, dz] of [
+          [0, 0],
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ]) {
+          addCoverBlock(lx + dx, midY, lz + dz, BLOCK_TYPES.LEAVES, {
+            treeStyle: 'pine',
+            highlight: dx === 0 && dz === 0,
+          });
+        }
+        // Crisp pine spire tip
+        addCoverBlock(lx, midY + 1, lz, BLOCK_TYPES.LEAVES, { treeStyle: 'pine', highlight: true });
+      } else {
+        // Broad blocky meadow/ruins oak canopy (3x3x2 with trimmed upper corners)
+        const baseLeafY = h + 3;
+        for (let dy = 0; dy <= 1; dy++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              if (dy === 1 && Math.abs(dx) === 1 && Math.abs(dz) === 1) continue;
+              if (dy === 0 && dx === 0 && dz === 0) continue;
+              addCoverBlock(lx + dx, baseLeafY + dy, lz + dz, BLOCK_TYPES.LEAVES, {
+                treeStyle: 'oak',
+                highlight: dy === 1,
+              });
+            }
+          }
+        }
+        addCoverBlock(lx, baseLeafY + 2, lz, BLOCK_TYPES.LEAVES, { treeStyle: 'oak', highlight: true });
+      }
+
+      occupied[lz * CHUNK_SIZE + lx] = 1;
+      trees.push({ x: baseX + lx, y: h + 1, z: baseZ + lz, style: isPine ? 'pine' : 'oak', biome: b });
+      break;
+    }
+  }
+
+  // Boulders / rock outcrops on slopes, foothills, alpine ridges, and canyons
+  const boulderTargetCount = 2 + Math.floor(rng() * 3);
+  for (let r = 0; r < boulderTargetCount; r++) {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const lx = 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
+      const lz = 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
+      if (!canPlaceFootprint([[lx, lz]], 1, true)) continue;
+      const b = biomeAt(lx, lz);
+      const h = heightAt(lx, lz);
+      if (b !== 'foothills' && b !== 'alpine' && b !== 'canyon' && h < TERRAIN.foothillHeight - 1 && rng() < 0.7) {
+        continue;
+      }
+
+      addCoverBlock(lx, h + 1, lz, BLOCK_TYPES.ROCK);
+      if (rng() < 0.45 && h < TERRAIN.maxHeight - 1) {
+        addCoverBlock(lx, h + 2, lz, BLOCK_TYPES.ROCK);
+      }
+      occupied[lz * CHUNK_SIZE + lx] = 1;
+      break;
+    }
+  }
+
+  // Shoreline reeds along water edges (non-solid decorative lakeside/riverbank flora)
+  for (let lz = 1; lz < CHUNK_SIZE - 1; lz++) {
+    for (let lx = 1; lx < CHUNK_SIZE - 1; lx++) {
+      if (occupied[lz * CHUNK_SIZE + lx] !== 0) continue;
+      if (isNearSpawn(baseX + lx, baseZ + lz)) continue;
+      const h = heightAt(lx, lz);
+      if (h !== TERRAIN.seaLevel && h !== TERRAIN.seaLevel + 1) continue;
+
+      const nearWater =
+        !isDryLocal(lx - 1, lz) ||
+        !isDryLocal(lx + 1, lz) ||
+        !isDryLocal(lx, lz - 1) ||
+        !isDryLocal(lx, lz + 1);
+      if (!nearWater) continue;
+
+      if (hashFloat2D(baseX + lx, baseZ + lz, seed + 9311) < 0.28) {
+        const y = h + 1;
+        const key = localBlockKey(lx, y, lz);
+        if (coverMap.has(key)) continue;
+        occupied[lz * CHUNK_SIZE + lx] = 3;
+        const reedObj = {
+          lx,
+          lz,
+          x: baseX + lx,
+          y,
+          z: baseZ + lz,
+          type: BLOCK_TYPES.REED,
+          biome: biomeAt(lx, lz),
+        };
+        reedMap.set(key, reedObj);
+        reeds.push(reedObj);
+      }
+    }
+  }
+
+  // Helper to check dry, walkable cells for traps, collectibles, shrubs, and NPC patrol paths
   const isWalkableLocal = (lx, lz) => {
     if (lx < 1 || lx >= CHUNK_SIZE - 1 || lz < 1 || lz >= CHUNK_SIZE - 1) return false;
+    if (!isDryLocal(lx, lz)) return false;
     return occupied[lz * CHUNK_SIZE + lx] === 0;
   };
 
-  // 2. Place Timed Spike Pads (2-3 per chunk)
+  // 2. Place Timed Spike Pads (2-3 per dry chunk)
   const traps = [];
   const spikeCount = 2 + Math.floor(rng() * 2);
   for (let i = 0; i < spikeCount; i++) {
-    for (let attempt = 0; attempt < 16; attempt++) {
+    for (let attempt = 0; attempt < 18; attempt++) {
       const lx = 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
       const lz = 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
       if (!isWalkableLocal(lx, lz)) continue;
@@ -315,7 +785,7 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     }
   }
 
-  // 3. Place Sweeping/Toggling Laser Beams (1 per chunk)
+  // 3. Place Sweeping/Toggling Laser Beams (1 per dry chunk)
   const laserTargetCount = 1 + (rng() < 0.35 ? 1 : 0);
   for (let i = 0; i < laserTargetCount; i++) {
     for (let attempt = 0; attempt < 24; attempt++) {
@@ -327,6 +797,7 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
       const lz = 2 + Math.floor(rng() * (CHUNK_SIZE - 4 - dz * span));
 
       const baseH = heightAt(lx, lz);
+      if (baseH < TERRAIN.seaLevel) continue;
       let valid = true;
       for (let k = 0; k <= span; k++) {
         const cx0 = lx + dx * k;
@@ -346,7 +817,6 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
       }
       if (!valid) continue;
 
-      // Mark emitters as occupied so NPCs don't walk through them
       occupied[lz * CHUNK_SIZE + lx] = 2;
       occupied[(lz + dz * span) * CHUNK_SIZE + (lx + dx * span)] = 2;
 
@@ -365,7 +835,7 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     }
   }
 
-  // 4. Place Patrolling Stealth NPCs (1-2 per chunk) with 2-4 connected walkable waypoints
+  // 4. Place Patrolling Stealth NPCs (1-2 per dry chunk) with 2-4 connected dry walkable waypoints
   const npcs = [];
   const npcTargetCount = cx === 0 && cz === 0 ? 2 : 1 + (rng() < 0.45 ? 1 : 0);
 
@@ -374,11 +844,13 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     if (steps === 0) return false;
     const sx = Math.sign(bx0 - ax);
     const sz = Math.sign(bz0 - az);
+    if (!isDryLocal(ax, az)) return false;
     let prevH = heightAt(ax, az);
     for (let k = 0; k <= steps; k++) {
       const cx0 = ax + sx * k;
       const cz0 = az + sz * k;
       if (cx0 < 1 || cx0 >= CHUNK_SIZE - 1 || cz0 < 1 || cz0 >= CHUNK_SIZE - 1) return false;
+      if (!isDryLocal(cx0, cz0)) return false;
       if (occupied[cz0 * CHUNK_SIZE + cx0] === 1) return false;
       if (isNearSpawn(baseX + cx0, baseZ + cz0)) return false;
       const h = heightAt(cx0, cz0);
@@ -391,18 +863,19 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
   for (let n = 0; n < npcTargetCount; n++) {
     let placedWaypoints = null;
 
-    for (let attempt = 0; attempt < 30; attempt++) {
-      // Bias first NPC in chunk (0,0) into the player's forward view corridor
+    for (let attempt = 0; attempt < 32; attempt++) {
       const sx =
-        cx === 0 && cz === 0 && n === 0 && attempt < 10
+        cx === 0 && cz === 0 && n === 0 && attempt < 12
           ? 6 + Math.floor(rng() * 5)
           : 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
       const sz =
-        cx === 0 && cz === 0 && n === 0 && attempt < 10
+        cx === 0 && cz === 0 && n === 0 && attempt < 12
           ? 6 + Math.floor(rng() * 5)
           : 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
 
-      if (occupied[sz * CHUNK_SIZE + sx] === 1 || isNearSpawn(baseX + sx, baseZ + sz)) continue;
+      if (!isDryLocal(sx, sz) || occupied[sz * CHUNK_SIZE + sx] === 1 || isNearSpawn(baseX + sx, baseZ + sz)) {
+        continue;
+      }
 
       const dirs = [
         [1, 0],
@@ -410,7 +883,6 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
         [0, 1],
         [0, -1],
       ];
-      // Shuffle dirs deterministically
       for (let d = dirs.length - 1; d > 0; d--) {
         const j = Math.floor(rng() * (d + 1));
         const tmp = dirs[d];
@@ -418,8 +890,7 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
         dirs[j] = tmp;
       }
 
-      // Try to build a 2-4 waypoint patrol path
-      const desiredLen = 3 + Math.floor(rng() * 2); // 3..4 waypoints preferred
+      const desiredLen = 3 + Math.floor(rng() * 2);
       const path = [[sx, sz]];
       let curX = sx;
       let curZ = sz;
@@ -430,7 +901,7 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
         for (let d = 0; d < dirs.length; d++) {
           if (d === lastDirIdx) continue;
           const [ddx, ddz] = dirs[d];
-          const dist = 3 + Math.floor(rng() * 4); // 3..6 blocks
+          const dist = 3 + Math.floor(rng() * 4);
           const nx = curX + ddx * dist;
           const nz = curZ + ddz * dist;
           if (!isSegmentWalkable(curX, curZ, nx, nz)) continue;
@@ -465,14 +936,38 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     }
   }
 
-  // 5. Place Collectibles (2-3 gold cubes near traps or patrol routes)
+  // 5. Place Collectibles (2-3 gold cubes near traps, patrol routes, bridges, or high peaks)
   const collectibles = [];
   const collectibleCount = 2 + Math.floor(rng() * 2);
   const usedCollectibleCells = new Set();
 
+  // Bonus mountain summit / ridge peak target if chunk has high terrain
+  let peakCell = null;
+  let peakH = TERRAIN.foothillHeight + 1;
+  for (let lz = 2; lz < CHUNK_SIZE - 2; lz++) {
+    for (let lx = 2; lx < CHUNK_SIZE - 2; lx++) {
+      if (occupied[lz * CHUNK_SIZE + lx] !== 0) continue;
+      const h = heightAt(lx, lz);
+      if (h > peakH) {
+        peakH = h;
+        peakCell = { lx, lz, h };
+      }
+    }
+  }
+
   for (let c = 0; c < collectibleCount; c++) {
-    let placed = false;
-    // Prefer placing near a trap or NPC waypoint
+    if (c === 0 && peakCell && !isNearSpawn(baseX + peakCell.lx, baseZ + peakCell.lz)) {
+      const cellKey = `${peakCell.lx},${peakCell.lz}`;
+      usedCollectibleCells.add(cellKey);
+      collectibles.push({
+        id: `gold:${cx},${cz}:${c}`,
+        x: baseX + peakCell.lx + 0.5,
+        y: peakCell.h + 1 + 0.85,
+        z: baseZ + peakCell.lz + 0.5,
+      });
+      continue;
+    }
+
     const anchor =
       c === 0 && traps.length > 0
         ? { x: Math.floor(traps[0].x ?? traps[0].x1), z: Math.floor(traps[0].z ?? traps[0].z1) }
@@ -483,7 +978,7 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
             }
           : null;
 
-    for (let attempt = 0; attempt < 20; attempt++) {
+    for (let attempt = 0; attempt < 22; attempt++) {
       let lx;
       let lz;
       if (anchor && attempt < 10) {
@@ -509,18 +1004,14 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
         y: h + 1 + 0.85,
         z: baseZ + lz + 0.5,
       });
-      placed = true;
       break;
     }
-
-    if (!placed) continue;
   }
 
-  // 6. Place Walk-Through Hiding Shrubs (5-7 per chunk) near cover and patrol routes
+  // 6. Place Walk-Through Hiding Shrubs (5-7 per dry chunk) near cover and patrol routes
   const shrubTargetCount = cx === 0 && cz === 0 ? 7 : 5 + Math.floor(rng() * 3);
   for (let s = 0; s < shrubTargetCount; s++) {
     for (let attempt = 0; attempt < 22; attempt++) {
-      // Guarantee visible shrubs in chunk (0,0) forward of spawn for immediate stealth options
       const lx =
         cx === 0 && cz === 0 && s < 2 && attempt < 12
           ? 5 + Math.floor(rng() * 5)
@@ -532,11 +1023,12 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
 
       if (!isWalkableLocal(lx, lz)) continue;
       if (isNearSpawn(baseX + lx, baseZ + lz)) continue;
-
       const h = heightAt(lx, lz);
+      if (h >= TERRAIN.snowHeight) continue; // No green shrubs on bare snowcaps
+
       const y = h + 1;
       const key = localBlockKey(lx, y, lz);
-      if (coverMap.has(key) || shrubMap.has(key)) continue;
+      if (coverMap.has(key) || shrubMap.has(key) || reedMap.has(key)) continue;
 
       occupied[lz * CHUNK_SIZE + lx] = 3;
       const shrubObj = {
@@ -562,10 +1054,16 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     baseZ,
     heights,
     biomes,
+    waterCells,
+    bridges,
+    bridgeTops,
+    trees,
     coverMap,
     coverBlocks,
     shrubMap,
     shrubs,
+    reedMap,
+    reeds,
     traps,
     collectibles,
     npcs,
@@ -606,11 +1104,18 @@ export function getBlockAt(wx, wy, wz, seed = DEFAULT_SEED) {
   const cover = chunk.coverMap.get(key);
   if (cover !== undefined) return cover;
   if (chunk.shrubMap.has(key)) return BLOCK_TYPES.SHRUB;
+  if (chunk.reedMap && chunk.reedMap.has(key)) return BLOCK_TYPES.REED;
+  if (h < TERRAIN.seaLevel && by <= TERRAIN.seaLevel) return BLOCK_TYPES.WATER;
   return BLOCK_TYPES.AIR;
 }
 
 export function isSolidBlockType(type) {
-  return type !== BLOCK_TYPES.AIR && type !== BLOCK_TYPES.SHRUB;
+  return (
+    type !== BLOCK_TYPES.AIR &&
+    type !== BLOCK_TYPES.SHRUB &&
+    type !== BLOCK_TYPES.WATER &&
+    type !== BLOCK_TYPES.REED
+  );
 }
 
 export function isBlockSolidAt(wx, wy, wz, seed = DEFAULT_SEED) {

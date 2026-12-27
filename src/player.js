@@ -92,7 +92,13 @@ export class PlayerController {
     this.smokeCooldown = 0;
     this.smokeClouds = [];
 
-    // Transient VFX (magic jump bursts, dash ghosts, shrub leaves)
+    // Water traversal state (dry | wading | swimming | water_running)
+    this.waterState = 'dry';
+    this.waterRunStamina = PLAYER.waterRunMaxDuration;
+    this.waterRippleTimer = 0;
+    this.swimPhase = 0;
+
+    // Transient VFX (magic jump bursts, dash ghosts, shrub leaves, water ripples)
     this.vfxList = [];
 
     // Animation timers
@@ -466,7 +472,10 @@ export class PlayerController {
   requestPointerLock() {
     if (this.domElement && this.domElement.requestPointerLock) {
       try {
-        this.domElement.requestPointerLock();
+        const result = this.domElement.requestPointerLock();
+        if (result && typeof result.catch === 'function') {
+          result.catch(() => {});
+        }
       } catch {
         // Ignore if pointer lock is blocked in headless/automated browsers
       }
@@ -524,6 +533,11 @@ export class PlayerController {
     this.dashTimer = 0;
     this.dashCooldown = 0;
     this.smokeCooldown = 0;
+
+    this.waterState = 'dry';
+    this.waterRunStamina = PLAYER.waterRunMaxDuration;
+    this.waterRippleTimer = 0;
+    this.swimPhase = 0;
 
     this._spaceJustPressed = false;
     this._dashJustPressed = false;
@@ -776,6 +790,61 @@ export class PlayerController {
     });
   }
 
+  _spawnWaterRipple(x, y, z, intense = false) {
+    const group = new THREE.Group();
+    group.position.set(x, y + 0.03, z);
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: intense ? COLORS.magicJumpGlow : COLORS.waterRunRipple,
+      transparent: true,
+      opacity: intense ? 0.85 : 0.62,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(intense ? 0.14 : 0.12, intense ? 0.34 : 0.26, 14),
+      ringMat,
+    );
+    ring.rotation.x = -Math.PI * 0.5;
+    group.add(ring);
+
+    const droplets = [];
+    if (intense) {
+      const dropGeo = new THREE.BoxGeometry(0.08, 0.08, 0.08);
+      for (let i = 0; i < 5; i++) {
+        const angle = (i / 5) * Math.PI * 2 + Math.random() * 0.6;
+        const mat = new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? COLORS.waterSplash : COLORS.waterRunRipple,
+          transparent: true,
+          opacity: 0.9,
+          depthWrite: false,
+        });
+        const drop = new THREE.Mesh(dropGeo, mat);
+        drop.position.set(Math.cos(angle) * 0.14, 0.04, Math.sin(angle) * 0.14);
+        group.add(drop);
+        droplets.push({
+          mesh: drop,
+          mat,
+          vx: Math.cos(angle) * (1.3 + Math.random() * 0.9),
+          vy: 1.8 + Math.random() * 1.2,
+          vz: Math.sin(angle) * (1.3 + Math.random() * 0.9),
+        });
+      }
+    }
+
+    this.scene.add(group);
+    this.vfxList.push({
+      type: 'waterRipple',
+      group,
+      ring,
+      ringMat,
+      droplets,
+      intense,
+      age: 0,
+      duration: intense ? 0.42 : 0.55,
+    });
+  }
+
   _spawnSmokeBomb() {
     const cx = this.x;
     const cy = this.y + 1.05;
@@ -867,6 +936,18 @@ export class PlayerController {
           leaf.mesh.rotation.x += leaf.rotSpeed * dt;
           leaf.mesh.rotation.z += leaf.rotSpeed * dt;
           leaf.mesh.scale.setScalar(Math.max(0.01, 1 - t));
+        }
+      } else if (vfx.type === 'waterRipple') {
+        const expand = 0.8 + t * (vfx.intense ? 2.4 : 1.9);
+        vfx.ring.scale.set(expand, expand, 1);
+        vfx.ringMat.opacity = (1 - t) * (vfx.intense ? 0.85 : 0.6);
+        for (const d of vfx.droplets) {
+          d.vy -= 8.5 * dt;
+          d.mesh.position.x += d.vx * dt;
+          d.mesh.position.y += d.vy * dt;
+          d.mesh.position.z += d.vz * dt;
+          d.mesh.scale.setScalar(Math.max(0.01, 1 - t));
+          d.mat.opacity = 1 - t;
         }
       }
 
@@ -1021,6 +1102,19 @@ export class PlayerController {
       this.dashAfterimageTimer = 0;
       this.dashDirX = dirLen > 0.1 ? dirX : fwdX;
       this.dashDirZ = dirLen > 0.1 ? dirZ : fwdZ;
+
+      // Dashing in water launches you onto the surface into a chakra water-run!
+      const curWaterDepth = this.world.getWaterDepthAt(this.x, this.z);
+      const waterSurfaceY = this.world.getWaterSurfaceY();
+      if (curWaterDepth > 0 && this.y <= waterSurfaceY + 0.35) {
+        this.y = Math.max(this.y, waterSurfaceY);
+        this.vy = 0;
+        this.grounded = true;
+        this.waterState = 'water_running';
+        this.waterRunStamina = Math.max(this.waterRunStamina, 1.0);
+        this._spawnWaterRipple(this.x, waterSurfaceY, this.z, true);
+      }
+
       if (this.sfx) this.sfx.playDash();
       this._spawnDashAfterimage();
     }
@@ -1141,12 +1235,75 @@ export class PlayerController {
       }
     }
 
-    // --- 4. Standard Movement, Jump & Magic Double Jump ---
+    // --- 4. Water Detection, Movement, Jump, Magic Double Jump & Water-Running ---
+    const prevWaterState = this.waterState;
+    const waterDepthNow = this.world.getWaterDepthAt(this.x, this.z);
+    const waterSurfaceY = this.world.getWaterSurfaceY();
+    const prevHorizSpeed = Math.hypot(this.vx, this.vz);
+
+    if (waterDepthNow === 0 || this.y > waterSurfaceY + 0.38 || this.isClimbing || this.isMantling) {
+      this.waterState = 'dry';
+      if (this.grounded && waterDepthNow === 0) {
+        this.waterRunStamina = Math.min(
+          PLAYER.waterRunMaxDuration,
+          this.waterRunStamina + PLAYER.waterRunRechargeRate * dt,
+        );
+      }
+    } else {
+      const wantsFastRun =
+        !this.isSneaking &&
+        this.waterRunStamina > 0 &&
+        (this.isDashing ||
+          (this.waterState === 'water_running' && dirLen > 0.1) ||
+          (this.waterState !== 'swimming' &&
+            dirLen > 0.1 &&
+            prevHorizSpeed >= PLAYER.waterRunMinEntrySpeed &&
+            this.y >= waterSurfaceY - 0.5 &&
+            this.vy <= 1.2));
+
+      if (wantsFastRun) {
+        if (prevWaterState !== 'water_running') {
+          this._spawnWaterRipple(this.x, waterSurfaceY, this.z, true);
+          if (this.sfx) this.sfx.playWaterRunSkim();
+        }
+        this.waterState = 'water_running';
+        this.y = waterSurfaceY;
+        this.vy = 0;
+        this.grounded = true;
+        this.airJumpsLeft = PLAYER.maxAirJumps;
+        this.climbUsed = 0;
+        if (!this.isDashing) {
+          this.waterRunStamina = Math.max(0, this.waterRunStamina - dt);
+        }
+      } else if (waterDepthNow === 1) {
+        this.waterState = 'wading';
+      } else {
+        this.waterState = 'swimming';
+      }
+
+      if (
+        prevWaterState === 'dry' &&
+        (this.waterState === 'wading' || this.waterState === 'swimming')
+      ) {
+        this._spawnWaterRipple(this.x, waterSurfaceY, this.z, true);
+        if (this.sfx) this.sfx.playSplash();
+      }
+    }
+
     if (this.isDashing) {
       this.vx = this.dashDirX * PLAYER.dashSpeed;
       this.vz = this.dashDirZ * PLAYER.dashSpeed;
     } else {
-      const speed = this.isSneaking ? PLAYER.sneakSpeed : PLAYER.walkSpeed;
+      let speed;
+      if (this.waterState === 'water_running') {
+        speed = PLAYER.waterRunSpeed;
+      } else if (this.waterState === 'swimming') {
+        speed = this.isSneaking ? PLAYER.swimSpeed * 0.72 : PLAYER.swimSpeed;
+      } else if (this.waterState === 'wading') {
+        speed = this.isSneaking ? PLAYER.sneakSpeed * 0.82 : PLAYER.wadeSpeed;
+      } else {
+        speed = this.isSneaking ? PLAYER.sneakSpeed : PLAYER.walkSpeed;
+      }
       this.vx = dirX * speed + this.knockVx;
       this.vz = dirZ * speed + this.knockVz;
     }
@@ -1159,36 +1316,70 @@ export class PlayerController {
     if (Math.abs(this.knockVz) < 0.05) this.knockVz = 0;
 
     if (!startedClimbThisFrame && !this.isClimbing) {
-      // Ground jump
-      if ((spacePressedThisFrame || spaceHeld) && this.grounded) {
-        this.vy = PLAYER.jumpVelocity;
+      if (this.waterState === 'swimming') {
+        // Buoyancy keeps shinobi afloat near the surface; Space vaults crisply out of water!
         this.grounded = false;
-        if (this.sfx) this.sfx.playJump();
-      } else if (spacePressedThisFrame && !this.grounded && this.airJumpsLeft > 0) {
-        // Double Jump with glowing magic foot seal + front somersault!
-        this.airJumpsLeft -= 1;
-        this.vy = PLAYER.doubleJumpVelocity;
-        this.flipDuration = 0.42;
-        this.flipTimer = this.flipDuration;
-        this.footGlowTimer = 0.44;
-        this.lastJumpFoot = this.lastJumpFoot === 'right' ? 'left' : 'right';
-        this._spawnMagicJumpBurst(this.x, this.y + 0.06, this.z);
-        if (this.sfx) this.sfx.playDoubleJump();
-      }
+        this.climbUsed = 0;
+        this.airJumpsLeft = PLAYER.maxAirJumps;
 
-      // Gravity (reduced slightly during dash for crisp horizontal glide)
-      this.vy -= (this.isDashing ? PLAYER.gravity * 0.45 : PLAYER.gravity) * dt;
+        if (spacePressedThisFrame) {
+          this.vy = PLAYER.waterJumpVelocity;
+          this.waterState = 'dry';
+          this._spawnWaterRipple(this.x, waterSurfaceY, this.z, true);
+          if (this.sfx) this.sfx.playSplash();
+        } else {
+          const targetSwimY = waterSurfaceY - PLAYER.swimSurfaceOffset;
+          const depthError = targetSwimY - this.y;
+          const desiredVy = Math.max(-4.5, Math.min(5.2, depthError * 6.5));
+          this.vy = lerp(this.vy, desiredVy, Math.min(1, dt * 8));
+        }
+      } else {
+        // Ground, wading, or water-running jump
+        if ((spacePressedThisFrame || spaceHeld) && this.grounded) {
+          this.vy = this.waterState === 'wading' ? PLAYER.waterJumpVelocity : PLAYER.jumpVelocity;
+          this.grounded = false;
+          if (this.waterState === 'water_running') {
+            this.waterState = 'dry';
+            this._spawnWaterRipple(this.x, waterSurfaceY, this.z, true);
+          }
+          if (this.sfx) this.sfx.playJump();
+        } else if (spacePressedThisFrame && !this.grounded && this.airJumpsLeft > 0) {
+          // Double Jump with glowing magic foot seal + front somersault!
+          this.airJumpsLeft -= 1;
+          this.vy = PLAYER.doubleJumpVelocity;
+          this.flipDuration = 0.42;
+          this.flipTimer = this.flipDuration;
+          this.footGlowTimer = 0.44;
+          this.lastJumpFoot = this.lastJumpFoot === 'right' ? 'left' : 'right';
+          this._spawnMagicJumpBurst(this.x, this.y + 0.06, this.z);
+          if (this.sfx) this.sfx.playDoubleJump();
+        }
+
+        // Gravity (skipped while actively skimming on water surface)
+        if (this.waterState !== 'water_running') {
+          this.vy -= (this.isDashing ? PLAYER.gravity * 0.45 : PLAYER.gravity) * dt;
+        }
+      }
     }
 
-    // Axis-separated AABB resolution
+    // Axis-separated AABB resolution (with smooth 0.35m shore step-up while water-running)
     const curH = this.height;
     const hw = PLAYER.halfWidth;
     const wasGrounded = this.grounded;
+    const shoreStepY = Math.ceil(waterSurfaceY); // seaLevel + 1 (flush beach/bridge top)
 
     // X axis
     const nextX = this.x + this.vx * dt;
     if (!this._collidesAt(nextX, this.y, this.z, curH)) {
       this.x = nextX;
+    } else if (
+      this.waterState === 'water_running' &&
+      shoreStepY - this.y <= 0.35 &&
+      !this._collidesAt(nextX, shoreStepY, this.z, curH)
+    ) {
+      this.x = nextX;
+      this.y = shoreStepY;
+      this.waterState = 'dry';
     } else {
       if (this.vx > 0) {
         this.x = Math.floor(nextX + hw) - hw - 0.001;
@@ -1203,6 +1394,14 @@ export class PlayerController {
     const nextZ = this.z + this.vz * dt;
     if (!this._collidesAt(this.x, this.y, nextZ, curH)) {
       this.z = nextZ;
+    } else if (
+      this.waterState === 'water_running' &&
+      shoreStepY - this.y <= 0.35 &&
+      !this._collidesAt(this.x, shoreStepY, nextZ, curH)
+    ) {
+      this.z = nextZ;
+      this.y = shoreStepY;
+      this.waterState = 'dry';
     } else {
       if (this.vz > 0) {
         this.z = Math.floor(nextZ + hw) - hw - 0.001;
@@ -1213,30 +1412,69 @@ export class PlayerController {
       this.knockVz = 0;
     }
 
-    // Y axis (use zero bottom inset when descending so standing on ground stays rock-solid)
-    const nextY = this.y + this.vy * dt;
-    const yInset = this.vy <= 0 ? 0 : 0.005;
-    if (!this._collidesAt(this.x, nextY, this.z, curH, yInset)) {
-      this.y = nextY;
-      this.grounded = false;
-    } else {
-      if (this.vy <= 0) {
-        this.y = Math.floor(nextY) + 1;
+    // Y axis (skipped while actively skimming on water surface)
+    if (this.waterState === 'water_running') {
+      const nextDepth = this.world.getWaterDepthAt(this.x, this.z);
+      if (nextDepth > 0) {
+        this.y = waterSurfaceY;
         this.grounded = true;
-        this.climbUsed = 0;
-        this.airJumpsLeft = PLAYER.maxAirJumps;
-        if (!wasGrounded && this.vy < -3.5) {
-          this.landSquash = Math.min(1, Math.abs(this.vy) / 14);
-        }
       } else {
-        this.y = Math.floor(nextY + curH - 0.005) - curH - 0.001;
+        // Smooth step up onto dry shoreline (h === seaLevel, top === seaLevel + 1)
+        const shoreGround = this.world.getGroundY(this.x, this.z);
+        if (shoreGround <= waterSurfaceY + 0.4 && !this._collidesAt(this.x, shoreGround, this.z, curH)) {
+          this.y = shoreGround;
+          this.grounded = true;
+          this.waterState = 'dry';
+        }
       }
-      this.vy = 0;
+    } else {
+      const nextY = this.y + this.vy * dt;
+      const yInset = this.vy <= 0 ? 0 : 0.005;
+      if (!this._collidesAt(this.x, nextY, this.z, curH, yInset)) {
+        this.y = nextY;
+        this.grounded = false;
+      } else {
+        if (this.vy <= 0) {
+          this.y = Math.floor(nextY) + 1;
+          this.grounded = true;
+          this.climbUsed = 0;
+          this.airJumpsLeft = PLAYER.maxAirJumps;
+          if (!wasGrounded && this.vy < -3.5) {
+            this.landSquash = Math.min(1, Math.abs(this.vy) / 14);
+          }
+        } else {
+          this.y = Math.floor(nextY + curH - 0.005) - curH - 0.001;
+        }
+        this.vy = 0;
+      }
     }
 
-    // Safety floor clamp
-    if (this.y < 0.5) {
-      this.y = this.world.getGroundY(this.x, this.z);
+    // Periodic water ripples & footsteps when moving in/on water
+    const postHorizSpeed = Math.hypot(this.vx, this.vz);
+    if (this.waterState !== 'dry') {
+      this.waterRippleTimer += dt;
+      const interval =
+        this.waterState === 'water_running'
+          ? 0.13
+          : postHorizSpeed > 0.4
+            ? 0.28
+            : 0.7;
+      if (this.waterRippleTimer >= interval) {
+        this.waterRippleTimer = 0;
+        const intense = this.waterState === 'water_running';
+        this._spawnWaterRipple(this.x, waterSurfaceY, this.z, intense);
+        if (this.sfx) {
+          if (intense) this.sfx.playWaterRunSkim();
+          else if (postHorizSpeed > 0.4) this.sfx.playWaterStep();
+        }
+      }
+    } else {
+      this.waterRippleTimer = 0;
+    }
+
+    // Safety floor clamp (below minHeight = 0)
+    if (this.y < -1.5) {
+      this.y = Math.max(this.world.getGroundY(this.x, this.z), waterSurfaceY);
       this.vy = 0;
       this.grounded = true;
       this.climbUsed = 0;
@@ -1245,8 +1483,7 @@ export class PlayerController {
 
     this._updateShrubState();
 
-    const horizSpeed = Math.hypot(this.vx, this.vz);
-    this._syncVisuals(dt, horizSpeed);
+    this._syncVisuals(dt, postHorizSpeed);
     this._updateCamera(dt);
     this._updateShrubEyes(dt);
   }
@@ -1292,19 +1529,31 @@ export class PlayerController {
 
     const smooth = Math.min(1, dt * 16 || 1);
 
-    // Magic foot glow visibility & pulse during double jump
-    const glowActive = this.footGlowTimer > 0;
-    const glowIntensity = glowActive ? this.footGlowTimer / 0.44 : 0;
-    const activeFoot = this.lastJumpFoot === 'right' ? this.rightFootGlow : this.leftFootGlow;
-    const otherFoot = this.lastJumpFoot === 'right' ? this.leftFootGlow : this.rightFootGlow;
+    // Magic foot glow visibility & pulse during double jump or chakra water-running!
+    const isWaterRunning = this.waterState === 'water_running';
+    const glowActive = this.footGlowTimer > 0 || isWaterRunning;
+    const glowIntensity = isWaterRunning ? 0.78 : glowActive ? this.footGlowTimer / 0.44 : 0;
 
-    activeFoot.footGlow.visible = glowActive;
-    otherFoot.footGlow.visible = false;
-    if (glowActive) {
-      const pulse = 1 + Math.sin(this.idleTime * 35) * 0.14;
-      activeFoot.footGlow.scale.setScalar(pulse * (0.75 + glowIntensity * 0.45));
-      activeFoot.glowMat.opacity = glowIntensity * 0.9;
-      activeFoot.coreMat.opacity = glowIntensity;
+    if (isWaterRunning) {
+      const pulse = 1 + Math.sin(this.idleTime * 28) * 0.14;
+      for (const foot of [this.leftFootGlow, this.rightFootGlow]) {
+        foot.footGlow.visible = true;
+        foot.footGlow.scale.setScalar(pulse * 0.92);
+        foot.glowMat.opacity = 0.72;
+        foot.coreMat.opacity = 0.9;
+      }
+    } else {
+      const activeFoot = this.lastJumpFoot === 'right' ? this.rightFootGlow : this.leftFootGlow;
+      const otherFoot = this.lastJumpFoot === 'right' ? this.leftFootGlow : this.rightFootGlow;
+
+      activeFoot.footGlow.visible = glowActive;
+      otherFoot.footGlow.visible = false;
+      if (glowActive) {
+        const pulse = 1 + Math.sin(this.idleTime * 35) * 0.14;
+        activeFoot.footGlow.scale.setScalar(pulse * (0.75 + glowIntensity * 0.45));
+        activeFoot.glowMat.opacity = glowIntensity * 0.9;
+        activeFoot.coreMat.opacity = glowIntensity;
+      }
     }
 
     // Target pose parameters
@@ -1385,6 +1634,24 @@ export class PlayerController {
       rKneeX = 1.05;
       lArmX = -0.65;
       rArmX = -0.65;
+    } else if (this.waterState === 'swimming') {
+      // Rhythmic breaststroke / crawl swimming animation at the water surface
+      this.swimPhase += dt * (2.6 + horizSpeed * 1.1);
+      const stroke = Math.sin(this.swimPhase);
+      const kick = Math.cos(this.swimPhase * 1.6);
+      hipY = 0.62 + Math.sin(this.idleTime * 3.0) * 0.04;
+      torsoPitch = horizSpeed > 0.3 ? 0.85 : 0.28;
+      headPitch = horizSpeed > 0.3 ? -0.68 : -0.1;
+      lHipX = -0.35 + kick * 0.45;
+      rHipX = -0.35 - kick * 0.45;
+      lKneeX = 0.55 + Math.max(0, -kick) * 0.4;
+      rKneeX = 0.55 + Math.max(0, kick) * 0.4;
+      lArmX = -1.15 + stroke * 0.7;
+      rArmX = -1.15 - stroke * 0.7;
+      lArmZ = 0.45 + Math.abs(stroke) * 0.25;
+      rArmZ = -0.45 - Math.abs(stroke) * 0.25;
+      lElbowX = -0.45;
+      rElbowX = -0.45;
     } else if (!this.grounded) {
       // Agile airborne knee-tuck pose
       hipY = 0.62;
