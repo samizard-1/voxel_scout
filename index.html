@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Voxel Scout</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2387cefa'/%3E%3Crect x='4' y='18' width='24' height='10' fill='%235cc961'/%3E%3Crect x='11' y='8' width='10' height='10' fill='%232b7de9'/%3E%3Crect x='13' y='11' width='6' height='3' fill='%23ffd700'/%3E%3C/svg%3E"
+  />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js"
+      }
+    }
+  </script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: #87cefa;
+      user-select: none;
+    }
+
+    #canvas-mount {
+      position: fixed;
+      inset: 0;
+    }
+
+    #canvas-mount canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+    }
+
+    .hud {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .hud-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+
+    .hud-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .card {
+      background: rgba(255, 255, 255, 0.88);
+      border: 2px solid rgba(15, 23, 42, 0.14);
+      border-radius: 10px;
+      padding: 8px 13px;
+      color: #0f172a;
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+      backdrop-filter: blur(6px);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .brand {
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      color: #1d4ed8;
+    }
+
+    .divider {
+      width: 1px;
+      height: 16px;
+      background: rgba(15, 23, 42, 0.16);
+    }
+
+    .biome-pill {
+      background: #ecfdf5;
+      color: #047857;
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .score-val {
+      color: #b45309;
+      font-weight: 800;
+      font-size: 15px;
+    }
+
+    .hearts {
+      display: flex;
+      gap: 4px;
+      font-size: 18px;
+      line-height: 1;
+    }
+
+    .heart.full {
+      color: #ef4444;
+    }
+
+    .heart.empty {
+      color: #cbd5e1;
+    }
+
+    .stealth-card {
+      min-width: 190px;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 5px;
+      transition: border-color 0.15s ease;
+    }
+
+    .stealth-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+    }
+
+    .stealth-bar-bg {
+      width: 100%;
+      height: 8px;
+      border-radius: 99px;
+      background: rgba(15, 23, 42, 0.12);
+      overflow: hidden;
+    }
+
+    .stealth-bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 99px;
+      transition: width 0.08s linear, background-color 0.15s ease;
+      background: #14b8a6;
+    }
+
+    .state-patrol .stealth-header {
+      color: #0f766e;
+    }
+    .state-patrol .stealth-bar-fill {
+      background: #14b8a6;
+    }
+
+    .state-suspicious {
+      border-color: #eab308;
+    }
+    .state-suspicious .stealth-header {
+      color: #a16207;
+    }
+    .state-suspicious .stealth-bar-fill {
+      background: #eab308;
+    }
+
+    .state-alert {
+      border-color: #ef4444;
+    }
+    .state-alert .stealth-header {
+      color: #dc2626;
+    }
+    .state-alert .stealth-bar-fill {
+      background: #ef4444;
+    }
+
+    .sneak-pill {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 99px;
+      background: rgba(15, 23, 42, 0.08);
+      color: #475569;
+      font-weight: 700;
+    }
+
+    .sneak-pill.active {
+      background: #0ea5e9;
+      color: #ffffff;
+    }
+
+    .btn-restart {
+      pointer-events: auto;
+      background: #2563eb;
+      color: #ffffff;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 3px 10px rgba(37, 99, 235, 0.32);
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn-restart:hover {
+      background: #1d4ed8;
+    }
+
+    .btn-restart:active {
+      transform: translateY(1px);
+    }
+
+    .hud-bottom {
+      display: flex;
+      justify-content: center;
+    }
+
+    .controls-hint {
+      background: rgba(15, 23, 42, 0.72);
+      color: #f8fafc;
+      border-radius: 999px;
+      padding: 7px 18px;
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      backdrop-filter: blur(6px);
+    }
+
+    .controls-hint kbd {
+      background: rgba(255, 255, 255, 0.2);
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-family: inherit;
+      font-weight: 700;
+      font-size: 11px;
+    }
+
+    .overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(4px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 20;
+    }
+
+    .overlay.hidden {
+      display: none;
+    }
+
+    .modal {
+      background: #ffffff;
+      border-radius: 16px;
+      padding: 28px 34px;
+      text-align: center;
+      box-shadow: 0 18px 40px rgba(15, 23, 42, 0.28);
+      min-width: 280px;
+    }
+
+    .modal h1 {
+      font-size: 26px;
+      color: #dc2626;
+      margin-bottom: 8px;
+    }
+
+    .modal p {
+      font-size: 15px;
+      color: #334155;
+      font-weight: 600;
+      margin-bottom: 18px;
+    }
+
+    .modal .btn-restart {
+      font-size: 15px;
+      padding: 10px 22px;
+    }
+  </style>
+</head>
+<body>
+  <div id="canvas-mount"></div>
+
+  <div class="hud">
+    <div class="hud-top">
+      <div class="hud-group">
+        <div class="card">
+          <span class="brand">VOXEL SCOUT</span>
+          <span class="divider"></span>
+          <span id="hud-chunk">Chunk (0, 0)</span>
+          <span id="hud-biome" class="biome-pill">Meadow</span>
+        </div>
+
+        <div class="card">
+          <span>Gold</span>
+          <span id="hud-score" class="score-val">0</span>
+          <span class="divider"></span>
+          <div id="hud-hearts" class="hearts"></div>
+        </div>
+      </div>
+
+      <div class="hud-group">
+        <div id="hud-stealth-card" class="card stealth-card state-patrol">
+          <div class="stealth-header">
+            <span id="hud-stealth-label">CLEAR</span>
+            <span id="hud-sneak" class="sneak-pill">SNEAK</span>
+          </div>
+          <div class="stealth-bar-bg">
+            <div id="hud-stealth-fill" class="stealth-bar-fill"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <span id="hud-camera">3rd Person [C]</span>
+        </div>
+
+        <button id="btn-restart" class="btn-restart" type="button">Restart</button>
+      </div>
+    </div>
+
+    <div class="hud-bottom">
+      <div class="controls-hint">
+        <kbd>WASD</kbd>/<kbd>Arrows</kbd> Move &nbsp;&middot;&nbsp;
+        Click + Mouse or <kbd>Q</kbd>/<kbd>E</kbd> Look &nbsp;&middot;&nbsp;
+        <kbd>Space</kbd> Jump &nbsp;&middot;&nbsp;
+        <kbd>Shift</kbd> Sneak &nbsp;&middot;&nbsp;
+        <kbd>C</kbd> Camera
+      </div>
+    </div>
+  </div>
+
+  <div id="gameover-overlay" class="overlay hidden">
+    <div class="modal">
+      <h1>Caught!</h1>
+      <p id="gameover-score">Gold Collected: 0</p>
+      <button id="btn-gameover-restart" class="btn-restart" type="button">Play Again</button>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
