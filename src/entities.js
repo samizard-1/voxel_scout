@@ -390,7 +390,7 @@ export class EntityManager {
     return npc;
   }
 
-  _updateNpcConeGeometry(npc, range) {
+  _updateNpcConeGeometry(npc, range, smokeClouds = []) {
     const posAttr = npc.coneGeo.getAttribute('position');
     const arr = posAttr.array;
 
@@ -420,6 +420,20 @@ export class EntityManager {
           hitDist = Math.max(0.35, d - 0.15);
           break;
         }
+        // Clip vision cone cleanly against active smoke bomb clouds
+        let smokeHit = false;
+        for (const cloud of smokeClouds) {
+          if (cloud.radius <= 0) continue;
+          const cdx = sx - cloud.x;
+          const cdy = eyeY - cloud.y;
+          const cdz = sz - cloud.z;
+          if (cdx * cdx + cdy * cdy + cdz * cdz <= cloud.radius * cloud.radius) {
+            hitDist = Math.max(0.35, d - 0.1);
+            smokeHit = true;
+            break;
+          }
+        }
+        if (smokeHit) break;
       }
 
       const vx = originX + dx * hitDist;
@@ -453,6 +467,7 @@ export class EntityManager {
     const effectiveConeRange = player.isSneaking
       ? NPC.visionRange * NPC.sneakRangeMultiplier
       : NPC.visionRange;
+    const smokeClouds = player.getActiveSmokeClouds ? player.getActiveSmokeClouds() : [];
 
     for (const bucket of this.chunkBuckets.values()) {
       // 1. Update Traps
@@ -491,7 +506,16 @@ export class EntityManager {
 
       // 3. Update Patrolling Stealth NPCs
       for (const npc of bucket.npcs) {
-        this._updateNpc(npc, dt, player, playerEyePos, effectiveConeRange, isSolid, paused);
+        this._updateNpc(
+          npc,
+          dt,
+          player,
+          playerEyePos,
+          effectiveConeRange,
+          smokeClouds,
+          isSolid,
+          paused,
+        );
 
         if (npc.state === 'ALERT') {
           highestState = 'ALERT';
@@ -621,13 +645,17 @@ export class EntityManager {
     trap.prevState = state;
   }
 
-  _updateNpc(npc, dt, player, playerEyePos, effectiveConeRange, isSolid, paused) {
+  _updateNpc(npc, dt, player, playerEyePos, effectiveConeRange, smokeClouds, isSolid, paused) {
     const npcEye = { x: npc.x, y: npc.y + NPC.eyeHeight, z: npc.z };
     const npcForward = { x: Math.sin(npc.yaw), z: Math.cos(npc.yaw) };
 
     const detection = paused
       ? { visible: false }
-      : checkNpcDetection(npcEye, npcForward, playerEyePos, player.isSneaking, isSolid);
+      : checkNpcDetection(npcEye, npcForward, playerEyePos, player.isSneaking, isSolid, {
+          isHiddenInShrub: player.isHiddenInShrub,
+          wasAlert: npc.state === 'ALERT',
+          smokeClouds,
+        });
 
     const prevState = npc.state;
 
@@ -766,7 +794,7 @@ export class EntityManager {
     }
 
     // Update occluded ground-projected vision cone
-    this._updateNpcConeGeometry(npc, effectiveConeRange);
+    this._updateNpcConeGeometry(npc, effectiveConeRange, smokeClouds);
   }
 }
 

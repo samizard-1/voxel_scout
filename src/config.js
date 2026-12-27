@@ -1,4 +1,4 @@
-// Centralized tunable constants for Voxel Scout
+// Centralized tunable constants for Voxel Scout (Shinobi Edition)
 
 export const CHUNK_SIZE = 16;
 export const RENDER_RADIUS = 2; // 5x5 chunks around player
@@ -18,6 +18,7 @@ export const BLOCK_TYPES = {
   PILLAR: 3,
   HEDGE: 4,
   ARCH: 5,
+  SHRUB: 6, // Walk-through leafy foliage for crouch-hiding
 };
 
 // Spawn anchor in world coordinates (chunk 0, 0)
@@ -38,6 +39,8 @@ export const BIOMES = {
     pillar: 0xcbc4b4,
     hedge: 0x3b8c42,
     arch: 0xe3ded1,
+    shrub: 0x2ea043,
+    shrubHighlight: 0x4ade80,
   },
   ruins: {
     name: 'Sunlit Ruins',
@@ -48,6 +51,8 @@ export const BIOMES = {
     pillar: 0xd8cdb8,
     hedge: 0x6ba353,
     arch: 0xf2ece0,
+    shrub: 0x4d9a42,
+    shrubHighlight: 0x74c655,
   },
   canyon: {
     name: 'Warm Canyon',
@@ -58,6 +63,8 @@ export const BIOMES = {
     pillar: 0xd9b38c,
     hedge: 0x769e49,
     arch: 0xf5e0c6,
+    shrub: 0x558f3d,
+    shrubHighlight: 0x84b856,
   },
 };
 
@@ -68,10 +75,22 @@ export const COLORS = {
   hemiGround: 0x7aa362,
   sun: 0xfff5dc,
 
-  playerBody: 0x2b7de9,
-  playerHead: 0xffd6a5,
-  playerTrim: 0x1e4f9a,
-  playerPack: 0xf4a261,
+  // Classic Shinobi palette with crisp teal headband
+  ninjaSuit: 0x1e2433,
+  ninjaSuitDark: 0x121722,
+  ninjaWrap: 0x334155,
+  ninjaHeadband: 0x14b8a6,
+  ninjaHeadbandBright: 0x2dd4bf,
+  ninjaSkin: 0xf7cfa0,
+  ninjaEyeWhite: 0xf8fafc,
+  ninjaEyePupil: 0x0f172a,
+
+  // Ninja ability VFX
+  magicJumpGlow: 0x2dd4bf,
+  magicJumpCore: 0xccfbf1,
+  dashAfterimage: 0x14b8a6,
+  smokeCloud: 0xe2e8f0,
+  smokeCloudBright: 0xf8fafc,
 
   npcBody: 0x374151,
   npcHead: 0xe5e7eb,
@@ -98,24 +117,42 @@ export const COLORS = {
 };
 
 export const PLAYER = {
-  walkSpeed: 6.5,
-  sneakSpeed: 3.6,
+  walkSpeed: 8.6,
+  sneakSpeed: 4.9,
   jumpVelocity: 8.6,
+  doubleJumpVelocity: 8.4,
+  maxAirJumps: 1,
   gravity: 22.0,
-  halfWidth: 0.3,
-  standHeight: 1.75,
-  sneakHeight: 1.15,
-  standEyeHeight: 1.5,
-  sneakEyeHeight: 0.9,
-  turnSpeed: 2.2,
+  halfWidth: 0.25,
+  standHeight: 1.72,
+  sneakHeight: 1.05,
+  standEyeHeight: 1.48,
+  sneakEyeHeight: 0.85,
+  turnSpeed: 2.3,
   mouseSensitivity: 0.0024,
   maxHearts: 3,
   invulnDuration: 1.2,
   knockbackSpeed: 7.0,
-  thirdPersonDistance: 6.2,
-  thirdPersonHeight: 2.8,
+  thirdPersonDistance: 6.0,
+  thirdPersonHeight: 2.65,
   minPitch: -0.95,
   maxPitch: 0.85,
+
+  // Wall scaling (Hold Space + Auto-Mantle)
+  climbSpeed: 5.4,
+  climbMaxHeight: 4.5,
+  climbDetectDist: 0.38,
+  mantleDuration: 0.2,
+
+  // Shadow Dash / Roll
+  dashSpeed: 16.5,
+  dashDuration: 0.24,
+  dashCooldown: 1.6,
+
+  // Smoke Bomb
+  smokeRadius: 2.8,
+  smokeDuration: 3.6,
+  smokeCooldown: 7.0,
 };
 
 export const TRAPS = {
@@ -134,6 +171,7 @@ export const TRAPS = {
 export const NPC = {
   visionRange: 11.0,
   sneakRangeMultiplier: 0.65, // 35% range reduction when sneaking
+  shrubRevealDistance: 1.35, // Point-blank reveal distance inside a shrub
   fovDegrees: 65,
   fovHalfRad: ((65 * Math.PI) / 180) * 0.5,
   patrolSpeed: 2.6,

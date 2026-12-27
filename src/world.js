@@ -12,6 +12,7 @@ import {
 import {
   chunkKey,
   generateChunkData,
+  getShrubAt as getShrubAtMath,
   getTerrainHeight,
   hashFloat2D,
   isBlockSolidAt,
@@ -19,6 +20,9 @@ import {
 } from './world_math.js';
 
 const TEMP_MATRIX = new THREE.Matrix4();
+const TEMP_POS = new THREE.Vector3();
+const TEMP_QUAT = new THREE.Quaternion();
+const TEMP_SCALE = new THREE.Vector3();
 const TEMP_COLOR = new THREE.Color();
 
 function getCoverColor(type, biome) {
@@ -68,10 +72,29 @@ export class VoxelWorld {
       const lz = bz - data.baseZ;
       const h = data.heights[lz * CHUNK_SIZE + lx];
       if (by <= h) return true;
+      // Only solid cover blocks collide; shrubs are walk-through
       return data.coverMap.has(`${lx},${by},${lz}`);
     }
 
     return isBlockSolidAt(bx, by, bz, this.seed);
+  }
+
+  getShrubAt(wx, wy, wz) {
+    const bx = Math.floor(wx);
+    const by = Math.floor(wy);
+    const bz = Math.floor(wz);
+    if (by < 0) return null;
+
+    const { cx, cz } = worldToChunk(bx, bz);
+    const entry = this.chunks.get(chunkKey(cx, cz));
+    if (entry) {
+      const data = entry.data;
+      const lx = bx - data.baseX;
+      const lz = bz - data.baseZ;
+      return data.shrubMap.get(`${lx},${by},${lz}`) || null;
+    }
+
+    return getShrubAtMath(bx, by, bz, this.seed);
   }
 
   buildChunkMesh(data) {
@@ -103,6 +126,9 @@ export class VoxelWorld {
             x: wx + 0.5,
             y: y + 0.5,
             z: wz + 0.5,
+            sx: 1,
+            sy: 1,
+            sz: 1,
             hex: baseHex,
             jitter,
           });
@@ -110,15 +136,72 @@ export class VoxelWorld {
       }
     }
 
-    // Cover & obstacle blocks (low walls, hedges, pillars, arches)
+    // Solid cover & obstacle blocks (low walls, hedges, pillars, arches)
     for (const block of data.coverBlocks) {
       const jitter = (hashFloat2D(block.x + block.y * 7, block.z, this.seed + 313) - 0.5) * 0.05;
       instances.push({
         x: block.x + 0.5,
         y: block.y + 0.5,
         z: block.z + 0.5,
+        sx: 1,
+        sy: 1,
+        sz: 1,
         hex: getCoverColor(block.type, block.biome),
         jitter,
+      });
+    }
+
+    // Walk-through leafy hiding shrubs (layered vibrant voxel foliage clusters)
+    for (const shrub of data.shrubs) {
+      const palette = BIOMES[shrub.biome] || BIOMES.meadow;
+      const jitter = (hashFloat2D(shrub.x * 3, shrub.z * 5, this.seed + 577) - 0.5) * 0.05;
+      const flip = hashFloat2D(shrub.x, shrub.z, this.seed + 823) < 0.5 ? 1 : -1;
+      const cx = shrub.x + 0.5;
+      const cy = shrub.y;
+      const cz = shrub.z + 0.5;
+
+      // Plump main bush volume
+      instances.push({
+        x: cx,
+        y: cy + 0.42,
+        z: cz,
+        sx: 0.94,
+        sy: 0.84,
+        sz: 0.94,
+        hex: palette.shrub,
+        jitter,
+      });
+      // Sunlit leafy crown tuft
+      instances.push({
+        x: cx,
+        y: cy + 0.9,
+        z: cz,
+        sx: 0.72,
+        sy: 0.3,
+        sz: 0.72,
+        hex: palette.shrubHighlight,
+        jitter: jitter + 0.02,
+      });
+      // Organic corner leaf puffs so shrubs read distinctly from solid hedges
+      instances.push({
+        x: cx + 0.32 * flip,
+        y: cy + 0.34,
+        z: cz + 0.3 * flip,
+        sx: 0.4,
+        sy: 0.52,
+        sz: 0.4,
+        hex: palette.shrubHighlight,
+        jitter: jitter - 0.01,
+      });
+      instances.push({
+        x: cx - 0.32 * flip,
+        y: cy + 0.38,
+        z: cz - 0.28 * flip,
+        sx: 0.42,
+        sy: 0.46,
+        sz: 0.42,
+        hex: palette.shrub,
+        jitter: jitter + 0.015,
       });
     }
 
@@ -129,9 +212,12 @@ export class VoxelWorld {
     mesh.castShadow = true;
     mesh.receiveShadow = true;
 
+    TEMP_QUAT.identity();
     for (let i = 0; i < instances.length; i++) {
       const item = instances[i];
-      TEMP_MATRIX.makeTranslation(item.x, item.y, item.z);
+      TEMP_POS.set(item.x, item.y, item.z);
+      TEMP_SCALE.set(item.sx, item.sy, item.sz);
+      TEMP_MATRIX.compose(TEMP_POS, TEMP_QUAT, TEMP_SCALE);
       mesh.setMatrixAt(i, TEMP_MATRIX);
 
       TEMP_COLOR.setHex(item.hex);

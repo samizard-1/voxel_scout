@@ -44,8 +44,64 @@ class SoundFX {
     osc.stop(now + duration + 0.02);
   }
 
+  _noise(duration, filterFreq = 800, filterType = 'lowpass', gainPeak = 0.08) {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const sampleRate = this.ctx.sampleRate;
+    const frameCount = Math.max(1, Math.floor(sampleRate * duration));
+    const buffer = this.ctx.createBuffer(1, frameCount, sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < frameCount; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.frequency.setValueAtTime(filterFreq, now);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(gainPeak, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    src.start(now);
+  }
+
   playJump() {
-    this._tone(240, 520, 0.12, 'triangle', 0.07);
+    this._tone(240, 520, 0.12, 'triangle', 0.065);
+  }
+
+  playDoubleJump() {
+    this._tone(520, 980, 0.14, 'sine', 0.08);
+    setTimeout(() => this._tone(780, 1240, 0.14, 'triangle', 0.055), 40);
+  }
+
+  playDash() {
+    this._tone(340, 140, 0.14, 'triangle', 0.06);
+    this._noise(0.16, 1600, 'bandpass', 0.065);
+  }
+
+  playSmokeBomb() {
+    this._tone(180, 65, 0.14, 'sine', 0.08);
+    this._noise(0.32, 650, 'lowpass', 0.1);
+  }
+
+  playShrubRustle() {
+    this._noise(0.14, 2200, 'highpass', 0.045);
+  }
+
+  playClimbStep() {
+    this._tone(160, 230, 0.06, 'triangle', 0.035);
+  }
+
+  playMantle() {
+    this._tone(280, 520, 0.11, 'triangle', 0.055);
   }
 
   playCollect() {
@@ -148,6 +204,12 @@ const elSneak = document.getElementById('hud-sneak');
 const elStealthLabel = document.getElementById('hud-stealth-label');
 const elStealthFill = document.getElementById('hud-stealth-fill');
 const elStealthCard = document.getElementById('hud-stealth-card');
+const elShrubVignette = document.getElementById('shrub-vignette');
+const elAbDJump = document.getElementById('ab-djump');
+const elAbDash = document.getElementById('ab-dash');
+const elAbDashText = document.getElementById('ab-dash-text');
+const elAbSmoke = document.getElementById('ab-smoke');
+const elAbSmokeText = document.getElementById('ab-smoke-text');
 const elRestartBtn = document.getElementById('btn-restart');
 const elGameOverOverlay = document.getElementById('gameover-overlay');
 const elGameOverScore = document.getElementById('gameover-score');
@@ -203,7 +265,30 @@ function updateHud() {
   elBiome.textContent = biomeName;
   elScore.textContent = `${score}`;
   elCamera.textContent = player.cameraMode === 'third' ? '3rd Person [C]' : '1st Person [C]';
-  elSneak.classList.toggle('active', player.isSneaking);
+
+  elSneak.classList.remove('active', 'hidden-shrub', 'climbing');
+  if (player.isHiddenInShrub) {
+    elSneak.textContent = 'HIDDEN';
+    elSneak.classList.add('hidden-shrub');
+  } else if (player.isClimbing || player.isMantling) {
+    elSneak.textContent = 'CLIMB';
+    elSneak.classList.add('climbing');
+  } else {
+    elSneak.textContent = 'SNEAK';
+    elSneak.classList.toggle('active', player.isSneaking);
+  }
+
+  elShrubVignette.classList.toggle('active', player.isHiddenInShrub && player.cameraMode === 'first');
+
+  // Ninja ability readiness pills
+  elAbDJump.classList.toggle('cooldown', player.airJumpsLeft <= 0);
+  const dashOnCd = player.dashCooldown > 0.05;
+  elAbDash.classList.toggle('cooldown', dashOnCd);
+  elAbDashText.textContent = dashOnCd ? `Dash ${player.dashCooldown.toFixed(1)}s` : 'Dash [F]';
+
+  const smokeOnCd = player.smokeCooldown > 0.05;
+  elAbSmoke.classList.toggle('cooldown', smokeOnCd);
+  elAbSmokeText.textContent = smokeOnCd ? `Smoke ${player.smokeCooldown.toFixed(1)}s` : 'Smoke [G]';
 
   // Hearts display
   let heartsHtml = '';
@@ -256,6 +341,21 @@ Object.defineProperties(gameDebug, {
   stealthState: { get: () => entities.stealthState, enumerable: true },
   stealthMeter: { get: () => Number(entities.stealthMeter.toFixed(3)), enumerable: true },
   isSneaking: { get: () => player.isSneaking, enumerable: true },
+  isHiddenInShrub: { get: () => player.isHiddenInShrub, enumerable: true },
+  isClimbing: { get: () => player.isClimbing || player.isMantling, enumerable: true },
+  isDashing: { get: () => player.isDashing, enumerable: true },
+  airJumpsLeft: { get: () => player.airJumpsLeft, enumerable: true },
+  smokeCloudCount: { get: () => player.smokeClouds.length, enumerable: true },
+  shrubCount: {
+    get: () => {
+      let count = 0;
+      for (const entry of world.chunks.values()) {
+        count += entry.data.shrubs ? entry.data.shrubs.length : 0;
+      }
+      return count;
+    },
+    enumerable: true,
+  },
   gameOver: { get: () => gameOver, enumerable: true },
 });
 Object.freeze(gameDebug);

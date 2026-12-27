@@ -6,6 +6,7 @@ import {
   CHUNK_SIZE,
   DEFAULT_SEED,
   NPC,
+  PLAYER,
   TERRAIN,
 } from '../src/config.js';
 import {
@@ -14,9 +15,12 @@ import {
   generateChunkData,
   getBiomeAt,
   getBlockAt,
+  getShrubAt,
   getTerrainHeight,
   hasLineOfSight,
   isBlockSolidAt,
+  isSegmentBlockedBySmoke,
+  segmentIntersectsSphere,
   worldToChunk,
 } from '../src/world_math.js';
 
@@ -205,4 +209,72 @@ test('checkNpcDetection enforces range, sneak reduction, FOV cone, and block occ
   );
   assert.equal(occludedCheck.visible, false);
   assert.equal(occludedCheck.reason, 'occluded');
+});
+
+test('shrubs are deterministic, walk-through (non-solid), and discoverable via getShrubAt', () => {
+  clearChunkDataCache();
+  const chunk0 = generateChunkData(0, 0, DEFAULT_SEED);
+  assert.ok(chunk0.shrubs.length >= 4, `expected >= 4 shrubs in chunk (0,0), got ${chunk0.shrubs.length}`);
+
+  for (const shrub of chunk0.shrubs) {
+    assert.equal(getBlockAt(shrub.x, shrub.y, shrub.z, DEFAULT_SEED), BLOCK_TYPES.SHRUB);
+    assert.equal(
+      isBlockSolidAt(shrub.x, shrub.y, shrub.z, DEFAULT_SEED),
+      false,
+      `shrub at (${shrub.x}, ${shrub.y}, ${shrub.z}) must be walk-through`,
+    );
+    const found = getShrubAt(shrub.x + 0.4, shrub.y + 0.2, shrub.z + 0.6, DEFAULT_SEED);
+    assert.ok(found, 'getShrubAt should resolve points inside shrub volume');
+    assert.equal(found.x, shrub.x);
+    assert.equal(found.y, shrub.y);
+    assert.equal(found.z, shrub.z);
+  }
+});
+
+test('shrub hiding and smoke bombs occlude NPC detection cleanly', () => {
+  const noWalls = () => false;
+  const npcEye = { x: 0.5, y: 2.5, z: 0.5 };
+  const forward = { x: 0, z: 1 };
+  const playerTarget = { x: 0.5, y: 1.9, z: 5.0 };
+
+  // Crouching inside a shrub hides player from patrolling/suspicious NPCs
+  const shrubHidden = checkNpcDetection(npcEye, forward, playerTarget, true, noWalls, {
+    isHiddenInShrub: true,
+    wasAlert: false,
+  });
+  assert.equal(shrubHidden.visible, false);
+  assert.equal(shrubHidden.reason, 'shrub');
+
+  // If NPC was already ALERT and watched them dive in, they can still be spotted
+  const shrubWhileAlert = checkNpcDetection(npcEye, forward, playerTarget, true, noWalls, {
+    isHiddenInShrub: true,
+    wasAlert: true,
+  });
+  assert.equal(shrubWhileAlert.visible, true);
+
+  // Point-blank NPC bumps into player even in a shrub
+  const pointBlank = checkNpcDetection(
+    npcEye,
+    forward,
+    { x: 0.5, y: 2.0, z: 1.2 },
+    true,
+    noWalls,
+    { isHiddenInShrub: true, wasAlert: false },
+  );
+  assert.equal(pointBlank.visible, true);
+
+  // Active smoke cloud between NPC and player blocks line of sight
+  const smokeClouds = [{ x: 0.5, y: 2.0, z: 2.8, radius: 2.0 }];
+  assert.equal(segmentIntersectsSphere(npcEye, playerTarget, smokeClouds[0], 2.0), true);
+  assert.equal(isSegmentBlockedBySmoke(npcEye, playerTarget, smokeClouds), true);
+
+  const smokeBlocked = checkNpcDetection(npcEye, forward, playerTarget, false, noWalls, {
+    smokeClouds,
+  });
+  assert.equal(smokeBlocked.visible, false);
+  assert.equal(smokeBlocked.reason, 'smoke');
+
+  // Player moves faster than NPCs both running and sneaking
+  assert.ok(PLAYER.walkSpeed > NPC.chaseSpeed, 'ninja walkSpeed should exceed NPC chaseSpeed');
+  assert.ok(PLAYER.sneakSpeed > NPC.patrolSpeed, 'ninja sneakSpeed should exceed NPC patrolSpeed');
 });

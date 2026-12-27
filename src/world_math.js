@@ -141,9 +141,11 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
   const heightAt = (lx, lz) => heights[lz * CHUNK_SIZE + lx];
   const biomeAt = (lx, lz) => biomes[lz * CHUNK_SIZE + lx];
 
-  const occupied = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE); // 1 = obstacle, 2 = trap/feature
+  const occupied = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE); // 1 = obstacle, 2 = trap/feature, 3 = shrub
   const coverMap = new Map();
   const coverBlocks = [];
+  const shrubMap = new Map();
+  const shrubs = [];
 
   const isCellInsideMargin = (lx, lz, margin = 1) =>
     lx >= margin && lx < CHUNK_SIZE - margin && lz >= margin && lz < CHUNK_SIZE - margin;
@@ -514,6 +516,44 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     if (!placed) continue;
   }
 
+  // 6. Place Walk-Through Hiding Shrubs (5-7 per chunk) near cover and patrol routes
+  const shrubTargetCount = cx === 0 && cz === 0 ? 7 : 5 + Math.floor(rng() * 3);
+  for (let s = 0; s < shrubTargetCount; s++) {
+    for (let attempt = 0; attempt < 22; attempt++) {
+      // Guarantee visible shrubs in chunk (0,0) forward of spawn for immediate stealth options
+      const lx =
+        cx === 0 && cz === 0 && s < 2 && attempt < 12
+          ? 5 + Math.floor(rng() * 5)
+          : 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
+      const lz =
+        cx === 0 && cz === 0 && s < 2 && attempt < 12
+          ? 5 + Math.floor(rng() * 5)
+          : 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
+
+      if (!isWalkableLocal(lx, lz)) continue;
+      if (isNearSpawn(baseX + lx, baseZ + lz)) continue;
+
+      const h = heightAt(lx, lz);
+      const y = h + 1;
+      const key = localBlockKey(lx, y, lz);
+      if (coverMap.has(key) || shrubMap.has(key)) continue;
+
+      occupied[lz * CHUNK_SIZE + lx] = 3;
+      const shrubObj = {
+        lx,
+        lz,
+        x: baseX + lx,
+        y,
+        z: baseZ + lz,
+        type: BLOCK_TYPES.SHRUB,
+        biome: biomeAt(lx, lz),
+      };
+      shrubMap.set(key, shrubObj);
+      shrubs.push(shrubObj);
+      break;
+    }
+  }
+
   const chunkData = {
     cx,
     cz,
@@ -524,6 +564,8 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     biomes,
     coverMap,
     coverBlocks,
+    shrubMap,
+    shrubs,
     traps,
     collectibles,
     npcs,
@@ -560,12 +602,81 @@ export function getBlockAt(wx, wy, wz, seed = DEFAULT_SEED) {
 
   if (by <= h) return BLOCK_TYPES.GROUND;
 
-  const cover = chunk.coverMap.get(localBlockKey(lx, by, lz));
-  return cover !== undefined ? cover : BLOCK_TYPES.AIR;
+  const key = localBlockKey(lx, by, lz);
+  const cover = chunk.coverMap.get(key);
+  if (cover !== undefined) return cover;
+  if (chunk.shrubMap.has(key)) return BLOCK_TYPES.SHRUB;
+  return BLOCK_TYPES.AIR;
+}
+
+export function isSolidBlockType(type) {
+  return type !== BLOCK_TYPES.AIR && type !== BLOCK_TYPES.SHRUB;
 }
 
 export function isBlockSolidAt(wx, wy, wz, seed = DEFAULT_SEED) {
-  return getBlockAt(wx, wy, wz, seed) !== BLOCK_TYPES.AIR;
+  return isSolidBlockType(getBlockAt(wx, wy, wz, seed));
+}
+
+/**
+ * Returns the integer shrub cell { x, y, z, biome } if (wx, wy, wz) lies inside a shrub, or null.
+ */
+export function getShrubAt(wx, wy, wz, seed = DEFAULT_SEED) {
+  const bx = Math.floor(wx);
+  const by = Math.floor(wy);
+  const bz = Math.floor(wz);
+  if (by < 0) return null;
+
+  const { cx, cz } = worldToChunk(bx, bz);
+  const chunk = generateChunkData(cx, cz, seed);
+  const lx = bx - chunk.baseX;
+  const lz = bz - chunk.baseZ;
+  return chunk.shrubMap.get(localBlockKey(lx, by, lz)) || null;
+}
+
+/**
+ * Checks whether the 3D segment from origin to target intersects a sphere (e.g., smoke cloud).
+ */
+export function segmentIntersectsSphere(origin, target, center, radius) {
+  const dx = target.x - origin.x;
+  const dy = target.y - origin.y;
+  const dz = target.z - origin.z;
+  const lenSq = dx * dx + dy * dy + dz * dz;
+  if (lenSq < 1e-8) {
+    const ox = origin.x - center.x;
+    const oy = origin.y - center.y;
+    const oz = origin.z - center.z;
+    return ox * ox + oy * oy + oz * oz <= radius * radius;
+  }
+
+  let t =
+    ((center.x - origin.x) * dx +
+      (center.y - origin.y) * dy +
+      (center.z - origin.z) * dz) /
+    lenSq;
+  t = Math.max(0, Math.min(1, t));
+
+  const closestX = origin.x + t * dx;
+  const closestY = origin.y + t * dy;
+  const closestZ = origin.z + t * dz;
+
+  const distSq =
+    (closestX - center.x) ** 2 +
+    (closestY - center.y) ** 2 +
+    (closestZ - center.z) ** 2;
+  return distSq <= radius * radius;
+}
+
+/**
+ * Returns true if any active smoke cloud intersects the sight segment.
+ */
+export function isSegmentBlockedBySmoke(origin, target, smokeClouds = []) {
+  if (!smokeClouds || smokeClouds.length === 0) return false;
+  for (const cloud of smokeClouds) {
+    if (cloud.radius > 0 && segmentIntersectsSphere(origin, target, cloud, cloud.radius)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -658,23 +769,39 @@ export function hasLineOfSight(origin, target, isSolidFn) {
 }
 
 /**
- * Pure 3-stage stealth detection check:
+ * Pure multi-stage stealth detection check:
  * 1. Distance <= effective vision range (35% shorter when sneaking)
- * 2. Horizontal angle <= NPC half-FOV (65 deg total)
- * 3. Unobstructed 3D DDA line-of-sight
+ * 2. Shrub camouflage (invisible unless point-blank or guard was already ALERT)
+ * 3. Horizontal angle <= NPC half-FOV (65 deg total)
+ * 4. Smoke bomb occlusion
+ * 5. Unobstructed 3D DDA line-of-sight
  */
-export function checkNpcDetection(npcEye, npcForward, playerTarget, isSneaking, isSolidFn) {
+export function checkNpcDetection(
+  npcEye,
+  npcForward,
+  playerTarget,
+  isSneaking,
+  isSolidFn,
+  options = {},
+) {
+  const { isHiddenInShrub = false, wasAlert = false, smokeClouds = [] } = options;
+
   const dx = playerTarget.x - npcEye.x;
   const dy = playerTarget.y - npcEye.y;
   const dz = playerTarget.z - npcEye.z;
 
   const distSq = dx * dx + dy * dy + dz * dz;
+  const distance = Math.sqrt(distSq);
   const effectiveRange = isSneaking
     ? NPC.visionRange * NPC.sneakRangeMultiplier
     : NPC.visionRange;
 
   if (distSq > effectiveRange * effectiveRange) {
-    return { visible: false, reason: 'range', distance: Math.sqrt(distSq) };
+    return { visible: false, reason: 'range', distance };
+  }
+
+  if (isHiddenInShrub && !wasAlert && distance > NPC.shrubRevealDistance) {
+    return { visible: false, reason: 'shrub', distance };
   }
 
   const horizDist = Math.hypot(dx, dz);
@@ -683,14 +810,18 @@ export function checkNpcDetection(npcEye, npcForward, playerTarget, isSneaking, 
     const dot = (dx * npcForward.x + dz * npcForward.z) / (horizDist * fwdLen);
     const cosHalfFov = Math.cos(NPC.fovHalfRad);
     if (dot < cosHalfFov) {
-      return { visible: false, reason: 'fov', distance: Math.sqrt(distSq) };
+      return { visible: false, reason: 'fov', distance };
     }
+  }
+
+  if (isSegmentBlockedBySmoke(npcEye, playerTarget, smokeClouds)) {
+    return { visible: false, reason: 'smoke', distance };
   }
 
   const los = hasLineOfSight(npcEye, playerTarget, isSolidFn);
   return {
     visible: los,
     reason: los ? 'seen' : 'occluded',
-    distance: Math.sqrt(distSq),
+    distance,
   };
 }
