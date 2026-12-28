@@ -187,9 +187,17 @@ scene.add(sunLight);
 scene.add(sunLight.target);
 
 // --- Core Systems ---
+const urlParams = new URLSearchParams(window.location.search);
+const devConfig = window.__DEV_CONFIG__ || {};
+const noEnemies =
+  Boolean(devConfig.noEnemies) ||
+  urlParams.has('no-enemies') ||
+  urlParams.get('noEnemies') === '1' ||
+  urlParams.get('noEnemies') === 'true';
+
 const sfx = new SoundFX();
 const world = new VoxelWorld(scene, DEFAULT_SEED);
-const entities = new EntityManager(scene, world, sfx);
+const entities = new EntityManager(scene, world, sfx, { noEnemies });
 const player = new PlayerController(scene, camera, renderer.domElement, world, sfx);
 
 let score = 0;
@@ -359,6 +367,7 @@ const gameDebug = {};
 Object.defineProperties(gameDebug, {
   loadedChunks: { get: () => world.getLoadedChunkCount(), enumerable: true },
   npcCount: { get: () => entities.getNpcCount(), enumerable: true },
+  noEnemies: { get: () => noEnemies, enumerable: true },
   trapCount: { get: () => entities.getTrapCount(), enumerable: true },
   collectibleCount: { get: () => entities.getCollectibleCount(), enumerable: true },
   playerPosition: {

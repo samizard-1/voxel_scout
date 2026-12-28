@@ -12,6 +12,18 @@ python3 -m http.server 4173
 
 Then open **http://localhost:4173/** in a modern desktop browser.
 
+### Dev Server Options
+
+For easier movement/animation testing without patrolling enemies, start the included dev server with `--no-enemies`:
+
+```bash
+python3 dev_server.py --no-enemies
+# Optional custom port:
+python3 dev_server.py --port 4174 --no-enemies
+```
+
+You can also disable enemies on any static server by appending `?no-enemies` to the URL.
+
 > **Alternative:** Any static file server works (for example `npx serve .` or VS Code Live Server).
 
 ## Controls

@@ -38,10 +38,11 @@ function pointToSegmentDist2D(px, pz, x1, z1, x2, z2) {
 }
 
 export class EntityManager {
-  constructor(scene, world, sfx) {
+  constructor(scene, world, sfx, options = {}) {
     this.scene = scene;
     this.world = world;
     this.sfx = sfx;
+    this.noEnemies = Boolean(options.noEnemies);
 
     this.chunkBuckets = new Map();
     this.collectedIds = new Set();
@@ -95,8 +96,10 @@ export class EntityManager {
       bucket.collectibles.push(this._createCollectible(colDef));
     }
 
-    for (const npcDef of chunkData.npcs) {
-      bucket.npcs.push(this._createNpc(npcDef));
+    if (!this.noEnemies) {
+      for (const npcDef of chunkData.npcs) {
+        bucket.npcs.push(this._createNpc(npcDef));
+      }
     }
 
     this.chunkBuckets.set(chunkKey, bucket);

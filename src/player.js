@@ -30,6 +30,12 @@ function lerp(a, b, t) {
   return a + (b - a) * t;
 }
 
+function lerpAngle(a, b, t) {
+  const diff = (((b - a + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+  const next = a + diff * t;
+  return (((next + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+}
+
 export class PlayerController {
   constructor(scene, camera, domElement, world, sfx) {
     this.scene = scene;
@@ -1558,8 +1564,11 @@ export class PlayerController {
 
     // Target pose parameters
     let hipY = 0.66 - this.landSquash * 0.14;
+    let hipsPitch = 0;
     let torsoPitch = 0;
+    let torsoRoll = 0;
     let headPitch = 0;
+    let headYaw = 0;
     let lHipX = 0;
     let rHipX = 0;
     let lKneeX = 0;
@@ -1611,19 +1620,21 @@ export class PlayerController {
       lElbowX = -0.95;
       rElbowX = -0.95;
     } else if (this.isClimbing) {
-      // Brisk hand-over-hand wall scaling animation
+      // Brisk hand-over-hand wall scaling animation (facing -Z wall)
       const reach = Math.sin(this.climbPhase);
       hipY = 0.62;
-      torsoPitch = 0.12;
-      headPitch = -0.35; // Looking up toward the ledge!
-      lArmX = -2.05 + reach * 0.65;
-      rArmX = -2.05 - reach * 0.65;
-      lElbowX = -0.55 - reach * 0.35;
-      rElbowX = -0.55 + reach * 0.35;
-      lHipX = -0.55 - reach * 0.5;
-      rHipX = -0.55 + reach * 0.5;
-      lKneeX = 0.95 + reach * 0.45;
-      rKneeX = 0.95 - reach * 0.45;
+      torsoPitch = -0.08; // Slight lean forward toward the wall
+      headPitch = 0.35; // Looking up toward the ledge!
+      lArmX = 1.95 + reach * 0.58;
+      rArmX = 1.95 - reach * 0.58;
+      lArmZ = -0.18;
+      rArmZ = 0.18;
+      lElbowX = 0.68 - reach * 0.42;
+      rElbowX = 0.68 + reach * 0.42;
+      lHipX = 0.55 - reach * 0.45;
+      rHipX = 0.55 + reach * 0.45;
+      lKneeX = -0.95 + reach * 0.4;
+      rKneeX = -0.95 - reach * 0.4;
     } else if (this.isMantling) {
       // Quick crouched vault up onto ledge
       hipY = 0.44;
@@ -1635,37 +1646,70 @@ export class PlayerController {
       lArmX = -0.65;
       rArmX = -0.65;
     } else if (this.waterState === 'swimming') {
-      // Rhythmic breaststroke / crawl swimming animation at the water surface
-      this.swimPhase += dt * (2.6 + horizSpeed * 1.1);
-      const stroke = Math.sin(this.swimPhase);
-      const kick = Math.cos(this.swimPhase * 1.6);
-      hipY = 0.62 + Math.sin(this.idleTime * 3.0) * 0.04;
-      torsoPitch = horizSpeed > 0.3 ? 0.85 : 0.28;
-      headPitch = horizSpeed > 0.3 ? -0.68 : -0.1;
-      lHipX = -0.35 + kick * 0.45;
-      rHipX = -0.35 - kick * 0.45;
-      lKneeX = 0.55 + Math.max(0, -kick) * 0.4;
-      rKneeX = 0.55 + Math.max(0, kick) * 0.4;
-      lArmX = -1.15 + stroke * 0.7;
-      rArmX = -1.15 - stroke * 0.7;
-      lArmZ = 0.45 + Math.abs(stroke) * 0.25;
-      rArmZ = -0.45 - Math.abs(stroke) * 0.25;
-      lElbowX = -0.45;
-      rElbowX = -0.45;
+      if (horizSpeed > 0.3) {
+        // Horizontal forward freestyle/crawl swimming animation at the water surface
+        this.swimPhase += dt * (2.2 + horizSpeed * 0.85);
+        const lPhase = this.swimPhase;
+        const rPhase = this.swimPhase + Math.PI;
+        const kick = Math.sin(this.swimPhase * 2.0);
+        const lRecovery = Math.max(0, Math.sin(lPhase));
+        const rRecovery = Math.max(0, Math.sin(rPhase));
+
+        hipY = 0.96 + Math.sin(this.swimPhase * 2.0) * 0.025;
+        hipsPitch = -1.42; // Flat horizontal prone pitch forward (-Z)
+        torsoPitch = -0.05;
+        torsoRoll = Math.sin(this.swimPhase) * 0.16; // Subtle freestyle shoulder roll
+        headPitch = 1.1; // Lift head to look forward above the water
+        headYaw = -torsoRoll * 0.7;
+
+        // Alternating flutter kick trailing horizontally behind at the surface
+        lHipX = -0.06 + kick * 0.28;
+        rHipX = -0.06 - kick * 0.28;
+        lKneeX = -0.14 - Math.max(0, kick) * 0.22;
+        rKneeX = -0.14 - Math.max(0, -kick) * 0.22;
+
+        // Alternating over-water freestyle crawl arm stroke
+        lArmX = -lPhase;
+        rArmX = -rPhase;
+        lArmZ = -(0.24 + lRecovery * 0.32);
+        rArmZ = 0.24 + rRecovery * 0.32;
+        lElbowX = 0.2 + lRecovery * 0.68;
+        rElbowX = 0.2 + rRecovery * 0.68;
+      } else {
+        // Upright treading water animation (arms sculling out to the sides and in front)
+        this.swimPhase += dt * (2.6 + horizSpeed * 1.1);
+        const stroke = Math.sin(this.swimPhase);
+        const scull = Math.cos(this.swimPhase);
+        const kick = Math.cos(this.swimPhase * 1.6);
+        hipY = 0.62 + Math.sin(this.idleTime * 3.0) * 0.04;
+        torsoPitch = 0.28;
+        headPitch = -0.1;
+        lHipX = -0.35 + kick * 0.45;
+        rHipX = -0.35 - kick * 0.45;
+        lKneeX = 0.55 + Math.max(0, -kick) * 0.4;
+        rKneeX = 0.55 + Math.max(0, kick) * 0.4;
+        lArmX = 0.52 + stroke * 0.26;
+        rArmX = 0.52 - stroke * 0.26;
+        lArmZ = -(0.62 + scull * 0.24);
+        rArmZ = 0.62 - scull * 0.24;
+        lElbowX = 0.42;
+        rElbowX = 0.42;
+      }
     } else if (!this.grounded) {
-      // Agile airborne knee-tuck pose
-      hipY = 0.62;
-      torsoPitch = 0.25;
-      lHipX = -0.62;
-      rHipX = -0.28;
-      lKneeX = 1.05;
-      rKneeX = 0.62;
-      lArmX = 0.55;
-      rArmX = 0.35;
-      lArmZ = 0.28;
-      rArmZ = -0.28;
-      lElbowX = -0.55;
-      rElbowX = -0.55;
+      // Agile airborne jump pose: slight forward knee raise with arms trailing slightly behind
+      hipY = 0.68;
+      torsoPitch = -0.18;
+      headPitch = 0.14;
+      lHipX = 0.78;
+      rHipX = 0.48;
+      lKneeX = -1.25;
+      rKneeX = -0.82;
+      lArmX = -0.66;
+      rArmX = -0.52;
+      lArmZ = -0.34;
+      rArmZ = 0.34;
+      lElbowX = 0.28;
+      rElbowX = 0.28;
     } else if (this.isSneaking) {
       // Low sneaky crouch-prowl stance
       hipY = 0.43;
@@ -1706,19 +1750,19 @@ export class PlayerController {
       const lift = Math.max(0, Math.cos(this.walkPhase));
 
       hipY = 0.62 + Math.abs(swing) * 0.045 - this.landSquash * 0.1;
-      torsoPitch = 0.42; // Iconic lean-forward ninja run
-      headPitch = -0.32;
+      torsoPitch = -0.34; // Iconic lean-forward ninja run (-Z is forward)
+      headPitch = 0.28;
       lHipX = swing * 0.72;
       rHipX = -swing * 0.72;
-      lKneeX = Math.max(0, -swing) * 0.95 + 0.14;
-      rKneeX = Math.max(0, swing) * 0.95 + 0.14;
-      // Swept-back agile ninja arms with subtle dynamic pump
-      lArmX = 0.85 - swing * 0.24;
-      rArmX = 0.85 + swing * 0.24;
-      lArmZ = 0.24 + lift * 0.06;
-      rArmZ = -0.24 - lift * 0.06;
-      lElbowX = -0.28;
-      rElbowX = -0.28;
+      lKneeX = -Math.max(0, -swing) * 0.95 - 0.14;
+      rKneeX = -Math.max(0, swing) * 0.95 - 0.14;
+      // Swept-back agile ninja arms behind the torso (+Z) with subtle dynamic pump
+      lArmX = -1.02 - swing * 0.22;
+      rArmX = -1.02 + swing * 0.22;
+      lArmZ = -(0.24 + lift * 0.06);
+      rArmZ = 0.24 + lift * 0.06;
+      lElbowX = 0.2;
+      rElbowX = 0.2;
     } else {
       // Calm stealth-ready idle breathing
       const breathe = Math.sin(this.idleTime * 2.8);
@@ -1747,34 +1791,47 @@ export class PlayerController {
       this.hipsPivot.position.y = lerp(this.hipsPivot.position.y, hipY, smooth);
     }
 
+    this.hipsPivot.rotation.x = lerp(this.hipsPivot.rotation.x, hipsPitch, smooth);
     this.torsoPivot.rotation.x = lerp(this.torsoPivot.rotation.x, torsoPitch, smooth);
+    this.torsoPivot.rotation.y = lerp(this.torsoPivot.rotation.y, torsoRoll, smooth);
     this.headPivot.rotation.x = lerp(this.headPivot.rotation.x, headPitch, smooth);
+    this.headPivot.rotation.y = lerp(this.headPivot.rotation.y, headYaw, smooth);
 
     this.leftHip.rotation.x = lerp(this.leftHip.rotation.x, lHipX, smooth);
     this.rightHip.rotation.x = lerp(this.rightHip.rotation.x, rHipX, smooth);
     this.leftKnee.rotation.x = lerp(this.leftKnee.rotation.x, lKneeX, smooth);
     this.rightKnee.rotation.x = lerp(this.rightKnee.rotation.x, rKneeX, smooth);
 
-    this.leftShoulder.rotation.x = lerp(this.leftShoulder.rotation.x, lArmX, smooth);
-    this.rightShoulder.rotation.x = lerp(this.rightShoulder.rotation.x, rArmX, smooth);
+    this.leftShoulder.rotation.x = lerpAngle(this.leftShoulder.rotation.x, lArmX, smooth);
+    this.rightShoulder.rotation.x = lerpAngle(this.rightShoulder.rotation.x, rArmX, smooth);
     this.leftShoulder.rotation.z = lerp(this.leftShoulder.rotation.z, lArmZ, smooth);
     this.rightShoulder.rotation.z = lerp(this.rightShoulder.rotation.z, rArmZ, smooth);
     this.leftElbow.rotation.x = lerp(this.leftElbow.rotation.x, lElbowX, smooth);
     this.rightElbow.rotation.x = lerp(this.rightElbow.rotation.x, rElbowX, smooth);
 
-    // Dynamic teal headband ribbons fluttering behind the ninja!
-    const speedFactor = Math.min(1.4, (this.isDashing ? 14 : horizSpeed) / 7.5);
-    const windLift = 0.22 + speedFactor * 0.95 + (this.isClimbing ? -0.15 : 0);
-    const flutterL = Math.sin(this.idleTime * (5 + speedFactor * 11)) * (0.14 + speedFactor * 0.24);
-    const flutterR = Math.cos(this.idleTime * (5.6 + speedFactor * 10.5)) * (0.14 + speedFactor * 0.22);
+    // Dynamic teal headband ribbons streaming behind (+Z) the ninja's head
+    // Note: ribbons hang along -Y, so negative rotation.x streams them backward (+Z)
+    const speedFactor = Math.min(1.35, (this.isDashing ? 14 : horizSpeed) / 7.5);
+    const headClearance = Math.max(0, headPitch) * 0.95;
+    const minBackLift = 0.22 + headClearance;
+    const windLift = Math.min(1.42, minBackLift + speedFactor * 0.88 + (this.isClimbing ? 0.12 : 0));
+    const flutterAmp = 0.05 + speedFactor * 0.16;
+    const flutterL = Math.sin(this.idleTime * (4.5 + speedFactor * 11)) * flutterAmp;
+    const flutterR = Math.cos(this.idleTime * (5.1 + speedFactor * 10.5)) * flutterAmp;
 
-    this.ribbonL.piv.rotation.x = lerp(this.ribbonL.piv.rotation.x, windLift + flutterL * 0.5, smooth);
-    this.ribbonL.piv.rotation.z = lerp(this.ribbonL.piv.rotation.z, -0.12 + flutterL * 0.4, smooth);
-    this.ribbonL.tipPiv.rotation.x = lerp(this.ribbonL.tipPiv.rotation.x, flutterL, smooth);
+    const tipBase = -Math.min(0.18, speedFactor * 0.14);
+    const lPivX = -Math.max(minBackLift, windLift + flutterL * 0.35);
+    const rPivX = -Math.max(minBackLift, windLift * 0.94 + flutterR * 0.35);
+    const lTipX = Math.min(0, tipBase + flutterL * 0.55);
+    const rTipX = Math.min(0, tipBase + flutterR * 0.55);
 
-    this.ribbonR.piv.rotation.x = lerp(this.ribbonR.piv.rotation.x, windLift * 0.92 + flutterR * 0.5, smooth);
-    this.ribbonR.piv.rotation.z = lerp(this.ribbonR.piv.rotation.z, 0.14 + flutterR * 0.4, smooth);
-    this.ribbonR.tipPiv.rotation.x = lerp(this.ribbonR.tipPiv.rotation.x, flutterR, smooth);
+    this.ribbonL.piv.rotation.x = lerp(this.ribbonL.piv.rotation.x, lPivX, smooth);
+    this.ribbonL.piv.rotation.z = lerp(this.ribbonL.piv.rotation.z, -0.14 + flutterL * 0.35, smooth);
+    this.ribbonL.tipPiv.rotation.x = lerp(this.ribbonL.tipPiv.rotation.x, lTipX, smooth);
+
+    this.ribbonR.piv.rotation.x = lerp(this.ribbonR.piv.rotation.x, rPivX, smooth);
+    this.ribbonR.piv.rotation.z = lerp(this.ribbonR.piv.rotation.z, 0.14 + flutterR * 0.35, smooth);
+    this.ribbonR.tipPiv.rotation.x = lerp(this.ribbonR.tipPiv.rotation.x, rTipX, smooth);
   }
 
   _updateShrubEyes(dt) {
