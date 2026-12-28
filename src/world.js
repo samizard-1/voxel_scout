@@ -31,6 +31,79 @@ const TEMP_QUAT = new THREE.Quaternion();
 const TEMP_SCALE = new THREE.Vector3();
 const TEMP_COLOR = new THREE.Color();
 
+const WATER_COLOR_FOAM = new THREE.Color(COLORS.waterFoam);
+const WATER_COLOR_SHALLOW = new THREE.Color(COLORS.waterShallow);
+const WATER_COLOR_MID = new THREE.Color(COLORS.waterMid);
+const WATER_COLOR_DEEP = new THREE.Color(COLORS.waterDeep);
+
+function sampleSmoothWaterColor(avgDepth, touchesLand, outColor) {
+  if (avgDepth <= 1.0) {
+    outColor.copy(WATER_COLOR_SHALLOW);
+  } else if (avgDepth <= 2.1) {
+    outColor.copy(WATER_COLOR_SHALLOW).lerp(WATER_COLOR_MID, (avgDepth - 1.0) / 1.1);
+  } else {
+    const t = Math.min(1, (avgDepth - 2.1) / 1.5);
+    outColor.copy(WATER_COLOR_MID).lerp(WATER_COLOR_DEEP, t);
+  }
+
+  // Soft continuous coastal foam sheen right where water meets dry land
+  if (touchesLand && avgDepth < 0.85) {
+    const foamT = Math.max(0, 1 - avgDepth / 0.85) * 0.42;
+    outColor.lerp(WATER_COLOR_FOAM, foamT);
+  }
+  return outColor;
+}
+
+function createWaterMaterial(waterUniforms) {
+  const mat = new THREE.MeshPhongMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.78,
+    shininess: 72,
+    specular: new THREE.Color(0xd8f6ff),
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  mat.customProgramCacheKey = () => 'voxel-scout-seamless-water-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = waterUniforms.uTime;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;
+        float calcWaterWave(vec2 p, float t) {
+          float w1 = sin(p.x * 0.58 + p.y * 0.42 + t * 2.0) * 0.032;
+          float w2 = sin(p.x * -0.44 + p.y * 0.76 + t * 1.55) * 0.024;
+          float w3 = cos((p.x - p.y) * 1.05 - t * 2.45) * 0.014;
+          return w1 + w2 + w3;
+        }`,
+      )
+      .replace(
+        '#include <beginnormal_vertex>',
+        `float dwdx =
+          cos(position.x * 0.58 + position.z * 0.42 + uTime * 2.0) * (0.032 * 0.58) +
+          cos(position.x * -0.44 + position.z * 0.76 + uTime * 1.55) * (0.024 * -0.44) -
+          sin((position.x - position.z) * 1.05 - uTime * 2.45) * (0.014 * 1.05);
+        float dwdz =
+          cos(position.x * 0.58 + position.z * 0.42 + uTime * 2.0) * (0.032 * 0.42) +
+          cos(position.x * -0.44 + position.z * 0.76 + uTime * 1.55) * (0.024 * 0.76) +
+          sin((position.x - position.z) * 1.05 - uTime * 2.45) * (0.014 * 1.05);
+        vec3 objectNormal = normalize(vec3(-dwdx * 2.6, 1.0, -dwdz * 2.6));`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `float waveY = calcWaterWave(position.xz, uTime);
+        vec3 transformed = vec3(position.x, position.y + waveY, position.z);`,
+      );
+  };
+
+  return mat;
+}
+
 function getCoverColor(block) {
   const palette = BIOMES[block.biome] || BIOMES.meadow;
   switch (block.type) {
@@ -63,6 +136,9 @@ export class VoxelWorld {
     this.seed = seed;
     this.chunks = new Map();
     this.lastCenterChunkKey = null;
+    this.waterUniforms = {
+      uTime: { value: 0 },
+    };
   }
 
   getLoadedChunkCount() {
@@ -158,7 +234,6 @@ export class VoxelWorld {
 
   buildChunkMeshes(data) {
     const instances = [];
-    const waterInstances = [];
 
     const heightLookup = (lx, lz, wx, wz) => {
       if (lx >= 0 && lx < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE) {
@@ -407,51 +482,7 @@ export class VoxelWorld {
       }
     }
 
-    // 5. Translucent water surface slabs (depth-tinted turquoise -> azure -> deep sea)
-    const waterSurfaceY = getWaterSurfaceY();
-    if (data.waterCells && data.waterCells.length > 0) {
-      for (const wc of data.waterCells) {
-        const jitter = (hashFloat2D(wc.x * 2, wc.z * 2, this.seed + 1423) - 0.5) * 0.03;
-        let hex;
-        if (wc.depth <= 1) hex = COLORS.waterShallow;
-        else if (wc.depth === 2) hex = COLORS.waterMid;
-        else hex = COLORS.waterDeep;
-
-        waterInstances.push({
-          x: wc.x + 0.5,
-          y: waterSurfaceY - 0.1,
-          z: wc.z + 0.5,
-          sx: 1.0,
-          sy: 0.2,
-          sz: 1.0,
-          hex,
-          jitter,
-        });
-
-        // Crisp shoreline foam shimmer on shallow cells directly bordering dry land
-        if (wc.depth === 1) {
-          const bordersDry =
-            heightLookup(wc.lx - 1, wc.lz, wc.x - 1, wc.z) >= TERRAIN.seaLevel ||
-            heightLookup(wc.lx + 1, wc.lz, wc.x + 1, wc.z) >= TERRAIN.seaLevel ||
-            heightLookup(wc.lx, wc.lz - 1, wc.x, wc.z - 1) >= TERRAIN.seaLevel ||
-            heightLookup(wc.lx, wc.lz + 1, wc.x, wc.z + 1) >= TERRAIN.seaLevel;
-          if (bordersDry) {
-            waterInstances.push({
-              x: wc.x + 0.5,
-              y: waterSurfaceY + 0.01,
-              z: wc.z + 0.5,
-              sx: 0.92,
-              sy: 0.03,
-              sz: 0.92,
-              hex: COLORS.waterFoam,
-              jitter: 0,
-            });
-          }
-        }
-      }
-    }
-
-    // Build opaque terrain/props InstancedMesh
+    // 5. Build opaque terrain/props InstancedMesh
     const geometry = new THREE.BoxGeometry(1, 1, 1);
     const material = new THREE.MeshLambertMaterial({ color: 0xffffff });
     const mesh = new THREE.InstancedMesh(geometry, material, instances.length);
@@ -476,49 +507,75 @@ export class VoxelWorld {
       mesh.instanceColor.needsUpdate = true;
     }
 
-    // Build translucent water InstancedMesh (only when chunk contains water)
+    // 6. Seamless continuous water surface mesh (shared vertices, no internal voxel side walls)
     let waterMesh = null;
-    if (waterInstances.length > 0) {
-      const waterGeo = new THREE.BoxGeometry(1, 1, 1);
-      const waterMat = new THREE.MeshLambertMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.74,
-        depthWrite: false,
-      });
-      waterMesh = new THREE.InstancedMesh(waterGeo, waterMat, waterInstances.length);
+    if (data.waterCells && data.waterCells.length > 0) {
+      const waterSurfaceY = getWaterSurfaceY();
+      const gridStride = CHUNK_SIZE + 1;
+      const vertIndexMap = new Int32Array(gridStride * gridStride).fill(-1);
+      const positions = [];
+      const normals = [];
+      const colors = [];
+      const indices = [];
+
+      const depthAtCell = (lx, lz) => {
+        const h = heightLookup(lx, lz, data.baseX + lx, data.baseZ + lz);
+        return h < TERRAIN.seaLevel ? TERRAIN.seaLevel - h : 0;
+      };
+
+      const getOrCreateVertex = (gx, gz) => {
+        const mapIdx = gz * gridStride + gx;
+        const existing = vertIndexMap[mapIdx];
+        if (existing !== -1) return existing;
+
+        const wx = data.baseX + gx;
+        const wz = data.baseZ + gz;
+
+        // Smooth depth & shoreline color interpolated across the 4 cells sharing this vertex
+        const d00 = depthAtCell(gx - 1, gz - 1);
+        const d10 = depthAtCell(gx, gz - 1);
+        const d01 = depthAtCell(gx - 1, gz);
+        const d11 = depthAtCell(gx, gz);
+        const avgDepth = (d00 + d10 + d01 + d11) * 0.25;
+        const touchesLand = d00 === 0 || d10 === 0 || d01 === 0 || d11 === 0;
+
+        sampleSmoothWaterColor(avgDepth, touchesLand, TEMP_COLOR);
+
+        const idx = positions.length / 3;
+        positions.push(wx, waterSurfaceY, wz);
+        normals.push(0, 1, 0);
+        colors.push(TEMP_COLOR.r, TEMP_COLOR.g, TEMP_COLOR.b);
+        vertIndexMap[mapIdx] = idx;
+        return idx;
+      };
+
+      for (const wc of data.waterCells) {
+        const v00 = getOrCreateVertex(wc.lx, wc.lz);
+        const v10 = getOrCreateVertex(wc.lx + 1, wc.lz);
+        const v01 = getOrCreateVertex(wc.lx, wc.lz + 1);
+        const v11 = getOrCreateVertex(wc.lx + 1, wc.lz + 1);
+        indices.push(v00, v01, v10, v10, v01, v11);
+      }
+
+      const waterGeo = new THREE.BufferGeometry();
+      waterGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      waterGeo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+      waterGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      waterGeo.setIndex(indices);
+      waterGeo.computeBoundingSphere();
+
+      const waterMat = createWaterMaterial(this.waterUniforms);
+      waterMesh = new THREE.Mesh(waterGeo, waterMat);
       waterMesh.castShadow = false;
       waterMesh.receiveShadow = true;
       waterMesh.renderOrder = 1;
-
-      for (let i = 0; i < waterInstances.length; i++) {
-        const item = waterInstances[i];
-        TEMP_POS.set(item.x, item.y, item.z);
-        TEMP_SCALE.set(item.sx, item.sy, item.sz);
-        TEMP_MATRIX.compose(TEMP_POS, TEMP_QUAT, TEMP_SCALE);
-        waterMesh.setMatrixAt(i, TEMP_MATRIX);
-
-        TEMP_COLOR.setHex(item.hex);
-        TEMP_COLOR.offsetHSL(0, 0, item.jitter);
-        waterMesh.setColorAt(i, TEMP_COLOR);
-      }
-
-      waterMesh.instanceMatrix.needsUpdate = true;
-      if (waterMesh.instanceColor) {
-        waterMesh.instanceColor.needsUpdate = true;
-      }
     }
 
     return { mesh, waterMesh };
   }
 
   updateWaterAnimation(elapsed) {
-    const waveY = Math.sin(elapsed * 1.9) * 0.032;
-    for (const entry of this.chunks.values()) {
-      if (entry.waterMesh) {
-        entry.waterMesh.position.y = waveY;
-      }
-    }
+    this.waterUniforms.uTime.value = elapsed;
   }
 
   update(playerX, playerZ, onChunkLoaded, onChunkUnloaded) {
