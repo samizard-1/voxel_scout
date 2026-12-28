@@ -40,9 +40,8 @@ You can also disable enemies on any static server by appending `?no-enemies` to 
 
 ## Gameplay Tips
 
-- **Stay out of sight:** Patrolling scouts project translucent vision cones onto the ground (`Teal` = patrolling, `Yellow` = suspicious, `Red` = alert/chasing). Use walls, hedges, pillars, and arches to break line of sight, or hold `Shift` to shrink their detection range.
-- **Watch trap telegraphs:** Spike pads pulse amber for 1 second before extending, and laser beams flash briefly before activating.
-- **Explore infinitely:** Terrain chunks stream automatically across Meadow, Sunlit Ruins, and Warm Canyon biomes as you explore and collect floating gold cubes.
+- **Stay out of sight:** Patrolling scouts track line of sight ahead of them (`Blue` visor = patrolling, `Yellow` visor/diamond = suspicious, `Red` visor/diamond = alert/chasing). Use walls, hedges, pillars, and arches to break line of sight, or hold `Shift` to crouch/sneak and shrink their detection range.
+- **Explore infinitely:** Terrain chunks stream automatically across biomes as you explore and collect floating gold cubes.
 
 ## Running Unit Tests
 

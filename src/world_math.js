@@ -309,7 +309,7 @@ function localBlockKey(lx, y, lz) {
 
 /**
  * Deterministically generates terrain heights, biomes, water columns, bridges,
- * trees/boulders/reeds, cover blocks, traps, collectibles, and patrolling NPCs for a chunk.
+ * trees/boulders/reeds, cover blocks, collectibles, and patrolling NPCs for a chunk.
  */
 export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
   const cacheId = `${seed}:${cx},${cz}`;
@@ -348,13 +348,11 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
   const biomeAt = (lx, lz) => biomes[lz * CHUNK_SIZE + lx];
   const isDryLocal = (lx, lz) => heightAt(lx, lz) >= TERRAIN.seaLevel;
 
-  // 0 = free, 1 = solid obstacle/tree/boulder, 2 = trap/bridge, 3 = shrub/reed
+  // 0 = free, 1 = solid obstacle/tree/boulder, 2 = bridge, 3 = reed
   const occupied = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
   const coverMap = new Map();
   const coverBlocks = [];
   const bridgeTops = new Map(); // `${lx},${lz}` -> top walkable Y (blockY + 1)
-  const shrubMap = new Map();
-  const shrubs = [];
   const reedMap = new Map();
   const reeds = [];
 
@@ -753,89 +751,14 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     }
   }
 
-  // Helper to check dry, walkable cells for traps, collectibles, shrubs, and NPC patrol paths
+  // Helper to check dry, walkable cells for collectibles and NPC patrol paths
   const isWalkableLocal = (lx, lz) => {
     if (lx < 1 || lx >= CHUNK_SIZE - 1 || lz < 1 || lz >= CHUNK_SIZE - 1) return false;
     if (!isDryLocal(lx, lz)) return false;
     return occupied[lz * CHUNK_SIZE + lx] === 0;
   };
 
-  // 2. Place Timed Spike Pads (2-3 per dry chunk)
-  const traps = [];
-  const spikeCount = 2 + Math.floor(rng() * 2);
-  for (let i = 0; i < spikeCount; i++) {
-    for (let attempt = 0; attempt < 18; attempt++) {
-      const lx = 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
-      const lz = 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
-      if (!isWalkableLocal(lx, lz)) continue;
-      if (isNearSpawn(baseX + lx, baseZ + lz)) continue;
-      const h = heightAt(lx, lz);
-      occupied[lz * CHUNK_SIZE + lx] = 2;
-      traps.push({
-        id: `spike:${cx},${cz}:${i}`,
-        type: 'spike',
-        x: baseX + lx + 0.5,
-        y: h + 1,
-        z: baseZ + lz + 0.5,
-        bx: baseX + lx,
-        bz: baseZ + lz,
-        phaseOffset: rng() * 4.5,
-      });
-      break;
-    }
-  }
-
-  // 3. Place Sweeping/Toggling Laser Beams (1 per dry chunk)
-  const laserTargetCount = 1 + (rng() < 0.35 ? 1 : 0);
-  for (let i = 0; i < laserTargetCount; i++) {
-    for (let attempt = 0; attempt < 24; attempt++) {
-      const horiz = rng() < 0.5;
-      const dx = horiz ? 1 : 0;
-      const dz = horiz ? 0 : 1;
-      const span = 3 + Math.floor(rng() * 3); // 3..5 blocks between emitters
-      const lx = 2 + Math.floor(rng() * (CHUNK_SIZE - 4 - dx * span));
-      const lz = 2 + Math.floor(rng() * (CHUNK_SIZE - 4 - dz * span));
-
-      const baseH = heightAt(lx, lz);
-      if (baseH < TERRAIN.seaLevel) continue;
-      let valid = true;
-      for (let k = 0; k <= span; k++) {
-        const cx0 = lx + dx * k;
-        const cz0 = lz + dz * k;
-        if (!isWalkableLocal(cx0, cz0)) {
-          valid = false;
-          break;
-        }
-        if (isNearSpawn(baseX + cx0, baseZ + cz0)) {
-          valid = false;
-          break;
-        }
-        if (heightAt(cx0, cz0) !== baseH) {
-          valid = false;
-          break;
-        }
-      }
-      if (!valid) continue;
-
-      occupied[lz * CHUNK_SIZE + lx] = 2;
-      occupied[(lz + dz * span) * CHUNK_SIZE + (lx + dx * span)] = 2;
-
-      traps.push({
-        id: `laser:${cx},${cz}:${i}`,
-        type: 'laser',
-        x1: baseX + lx + 0.5,
-        z1: baseZ + lz + 0.5,
-        x2: baseX + lx + dx * span + 0.5,
-        z2: baseZ + lz + dz * span + 0.5,
-        y: baseH + 1,
-        axis: horiz ? 'x' : 'z',
-        phaseOffset: rng() * 4.3,
-      });
-      break;
-    }
-  }
-
-  // 4. Place Patrolling Stealth NPCs (1-2 per dry chunk) with 2-4 connected dry walkable waypoints
+  // 2. Place Patrolling Stealth NPCs (1-2 per dry chunk) with 2-4 connected dry walkable waypoints
   const npcs = [];
   const npcTargetCount = cx === 0 && cz === 0 ? 2 : 1 + (rng() < 0.45 ? 1 : 0);
 
@@ -936,7 +859,7 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     }
   }
 
-  // 5. Place Collectibles (2-3 gold cubes near traps, patrol routes, bridges, or high peaks)
+  // 3. Place Collectibles (2-3 gold cubes near patrol routes, bridges, or high peaks)
   const collectibles = [];
   const collectibleCount = 2 + Math.floor(rng() * 2);
   const usedCollectibleCells = new Set();
@@ -969,14 +892,12 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     }
 
     const anchor =
-      c === 0 && traps.length > 0
-        ? { x: Math.floor(traps[0].x ?? traps[0].x1), z: Math.floor(traps[0].z ?? traps[0].z1) }
-        : c === 1 && npcs.length > 0
-          ? {
-              x: Math.floor(npcs[0].waypoints[0].x),
-              z: Math.floor(npcs[0].waypoints[0].z),
-            }
-          : null;
+      c === 1 && npcs.length > 0
+        ? {
+            x: Math.floor(npcs[0].waypoints[0].x),
+            z: Math.floor(npcs[0].waypoints[0].z),
+          }
+        : null;
 
     for (let attempt = 0; attempt < 22; attempt++) {
       let lx;
@@ -1008,44 +929,6 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     }
   }
 
-  // 6. Place Walk-Through Hiding Shrubs (5-7 per dry chunk) near cover and patrol routes
-  const shrubTargetCount = cx === 0 && cz === 0 ? 7 : 5 + Math.floor(rng() * 3);
-  for (let s = 0; s < shrubTargetCount; s++) {
-    for (let attempt = 0; attempt < 22; attempt++) {
-      const lx =
-        cx === 0 && cz === 0 && s < 2 && attempt < 12
-          ? 5 + Math.floor(rng() * 5)
-          : 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
-      const lz =
-        cx === 0 && cz === 0 && s < 2 && attempt < 12
-          ? 5 + Math.floor(rng() * 5)
-          : 2 + Math.floor(rng() * (CHUNK_SIZE - 4));
-
-      if (!isWalkableLocal(lx, lz)) continue;
-      if (isNearSpawn(baseX + lx, baseZ + lz)) continue;
-      const h = heightAt(lx, lz);
-      if (h >= TERRAIN.snowHeight) continue; // No green shrubs on bare snowcaps
-
-      const y = h + 1;
-      const key = localBlockKey(lx, y, lz);
-      if (coverMap.has(key) || shrubMap.has(key) || reedMap.has(key)) continue;
-
-      occupied[lz * CHUNK_SIZE + lx] = 3;
-      const shrubObj = {
-        lx,
-        lz,
-        x: baseX + lx,
-        y,
-        z: baseZ + lz,
-        type: BLOCK_TYPES.SHRUB,
-        biome: biomeAt(lx, lz),
-      };
-      shrubMap.set(key, shrubObj);
-      shrubs.push(shrubObj);
-      break;
-    }
-  }
-
   const chunkData = {
     cx,
     cz,
@@ -1060,11 +943,8 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     trees,
     coverMap,
     coverBlocks,
-    shrubMap,
-    shrubs,
     reedMap,
     reeds,
-    traps,
     collectibles,
     npcs,
   };
@@ -1103,7 +983,6 @@ export function getBlockAt(wx, wy, wz, seed = DEFAULT_SEED) {
   const key = localBlockKey(lx, by, lz);
   const cover = chunk.coverMap.get(key);
   if (cover !== undefined) return cover;
-  if (chunk.shrubMap.has(key)) return BLOCK_TYPES.SHRUB;
   if (chunk.reedMap && chunk.reedMap.has(key)) return BLOCK_TYPES.REED;
   if (h < TERRAIN.seaLevel && by <= TERRAIN.seaLevel) return BLOCK_TYPES.WATER;
   return BLOCK_TYPES.AIR;
@@ -1112,7 +991,6 @@ export function getBlockAt(wx, wy, wz, seed = DEFAULT_SEED) {
 export function isSolidBlockType(type) {
   return (
     type !== BLOCK_TYPES.AIR &&
-    type !== BLOCK_TYPES.SHRUB &&
     type !== BLOCK_TYPES.WATER &&
     type !== BLOCK_TYPES.REED
   );
@@ -1120,22 +998,6 @@ export function isSolidBlockType(type) {
 
 export function isBlockSolidAt(wx, wy, wz, seed = DEFAULT_SEED) {
   return isSolidBlockType(getBlockAt(wx, wy, wz, seed));
-}
-
-/**
- * Returns the integer shrub cell { x, y, z, biome } if (wx, wy, wz) lies inside a shrub, or null.
- */
-export function getShrubAt(wx, wy, wz, seed = DEFAULT_SEED) {
-  const bx = Math.floor(wx);
-  const by = Math.floor(wy);
-  const bz = Math.floor(wz);
-  if (by < 0) return null;
-
-  const { cx, cz } = worldToChunk(bx, bz);
-  const chunk = generateChunkData(cx, cz, seed);
-  const lx = bx - chunk.baseX;
-  const lz = bz - chunk.baseZ;
-  return chunk.shrubMap.get(localBlockKey(lx, by, lz)) || null;
 }
 
 /**
@@ -1276,10 +1138,9 @@ export function hasLineOfSight(origin, target, isSolidFn) {
 /**
  * Pure multi-stage stealth detection check:
  * 1. Distance <= effective vision range (35% shorter when sneaking)
- * 2. Shrub camouflage (invisible unless point-blank or guard was already ALERT)
- * 3. Horizontal angle <= NPC half-FOV (65 deg total)
- * 4. Smoke bomb occlusion
- * 5. Unobstructed 3D DDA line-of-sight
+ * 2. Horizontal angle <= NPC half-FOV (65 deg total)
+ * 3. Smoke bomb occlusion
+ * 4. Unobstructed 3D DDA line-of-sight
  */
 export function checkNpcDetection(
   npcEye,
@@ -1289,7 +1150,7 @@ export function checkNpcDetection(
   isSolidFn,
   options = {},
 ) {
-  const { isHiddenInShrub = false, wasAlert = false, smokeClouds = [] } = options;
+  const { smokeClouds = [] } = options;
 
   const dx = playerTarget.x - npcEye.x;
   const dy = playerTarget.y - npcEye.y;
@@ -1303,10 +1164,6 @@ export function checkNpcDetection(
 
   if (distSq > effectiveRange * effectiveRange) {
     return { visible: false, reason: 'range', distance };
-  }
-
-  if (isHiddenInShrub && !wasAlert && distance > NPC.shrubRevealDistance) {
-    return { visible: false, reason: 'shrub', distance };
   }
 
   const horizDist = Math.hypot(dx, dz);

@@ -15,7 +15,6 @@ import {
   generateChunkData,
   getBiomeAt,
   getBlockAt,
-  getShrubAt,
   getTerrainHeight,
   getTerrainInfo,
   getWaterDepth,
@@ -62,7 +61,6 @@ test('chunk generation is strictly deterministic across cache resets', () => {
   assert.deepEqual(Array.from(chunkA.heights), Array.from(chunkB.heights));
   assert.deepEqual(chunkA.biomes, chunkB.biomes);
   assert.deepEqual(chunkA.coverBlocks, chunkB.coverBlocks);
-  assert.deepEqual(chunkA.traps, chunkB.traps);
   assert.deepEqual(chunkA.collectibles, chunkB.collectibles);
   assert.deepEqual(chunkA.npcs, chunkB.npcs);
 
@@ -71,10 +69,12 @@ test('chunk generation is strictly deterministic across cache resets', () => {
   assert.notDeepEqual(Array.from(chunkA.heights), Array.from(chunkOther.heights));
 });
 
-test('generated chunks include cover, traps, collectibles, and valid NPC patrol routes', () => {
+test('generated chunks include cover, collectibles, and valid NPC patrol routes without traps or shrubs', () => {
   const chunk0 = generateChunkData(0, 0, DEFAULT_SEED);
   assert.ok(chunk0.coverBlocks.length > 0, 'chunk (0,0) should contain cover blocks');
-  assert.ok(chunk0.traps.length >= 2, 'chunk (0,0) should contain traps');
+  assert.equal(chunk0.traps, undefined, 'chunk (0,0) should not contain traps');
+  assert.equal(chunk0.shrubs, undefined, 'chunk (0,0) should not contain shrubs');
+  assert.equal(BLOCK_TYPES.SHRUB, undefined, 'BLOCK_TYPES.SHRUB should be removed');
   assert.ok(chunk0.collectibles.length >= 1, 'chunk (0,0) should contain collectibles');
   assert.ok(chunk0.npcs.length >= 1, 'chunk (0,0) should contain at least one patrolling NPC');
 
@@ -145,7 +145,7 @@ test('worldToChunk and biome lookup handle negative coordinates cleanly', () => 
   assert.ok(seenBiomes.size >= 6, `expected diverse biomes, only saw: ${Array.from(seenBiomes).join(', ')}`);
 });
 
-test('water blocks are non-solid, rivers/lakes/oceans exist, and NPCs/traps/shrubs stay on dry land', () => {
+test('water blocks are non-solid, rivers/lakes/oceans exist, and NPCs stay on dry land', () => {
   let sawWaterCell = false;
   let sawBridge = false;
   let sawTree = false;
@@ -186,21 +186,7 @@ test('water blocks are non-solid, rivers/lakes/oceans exist, and NPCs/traps/shru
         assert.equal(isBlockSolidAt(reed.x, reed.y, reed.z, DEFAULT_SEED), false);
       }
 
-      // Traps, shrubs, and NPC waypoints must rest on dry ground (>= seaLevel)
-      for (const trap of chunk.traps) {
-        const tx = Math.floor(trap.x ?? trap.x1);
-        const tz = Math.floor(trap.z ?? trap.z1);
-        assert.ok(
-          getTerrainHeight(tx, tz, DEFAULT_SEED) >= TERRAIN.seaLevel,
-          `trap ${trap.id} should not spawn underwater`,
-        );
-      }
-      for (const shrub of chunk.shrubs) {
-        assert.ok(
-          getTerrainHeight(shrub.x, shrub.z, DEFAULT_SEED) >= TERRAIN.seaLevel,
-          `shrub at (${shrub.x}, ${shrub.z}) should not spawn underwater`,
-        );
-      }
+      // NPC waypoints must rest on dry ground (>= seaLevel)
       for (const npc of chunk.npcs) {
         for (const wp of npc.waypoints) {
           const info = getTerrainInfo(Math.floor(wp.x), Math.floor(wp.z), DEFAULT_SEED);
@@ -262,7 +248,7 @@ test('hasLineOfSight returns true in open space and false when occluded by a sol
   );
 });
 
-test('checkNpcDetection enforces range, sneak reduction, FOV cone, and block occlusion', () => {
+test('checkNpcDetection enforces range, sneak reduction, FOV angle, and block occlusion', () => {
   const noWalls = () => false;
   const npcEye = { x: 0.5, y: 2.5, z: 0.5 };
   const forward = { x: 0, z: 1 };
@@ -309,57 +295,11 @@ test('checkNpcDetection enforces range, sneak reduction, FOV cone, and block occ
   assert.equal(occludedCheck.reason, 'occluded');
 });
 
-test('shrubs are deterministic, walk-through (non-solid), and discoverable via getShrubAt', () => {
-  clearChunkDataCache();
-  const chunk0 = generateChunkData(0, 0, DEFAULT_SEED);
-  assert.ok(chunk0.shrubs.length >= 4, `expected >= 4 shrubs in chunk (0,0), got ${chunk0.shrubs.length}`);
-
-  for (const shrub of chunk0.shrubs) {
-    assert.equal(getBlockAt(shrub.x, shrub.y, shrub.z, DEFAULT_SEED), BLOCK_TYPES.SHRUB);
-    assert.equal(
-      isBlockSolidAt(shrub.x, shrub.y, shrub.z, DEFAULT_SEED),
-      false,
-      `shrub at (${shrub.x}, ${shrub.y}, ${shrub.z}) must be walk-through`,
-    );
-    const found = getShrubAt(shrub.x + 0.4, shrub.y + 0.2, shrub.z + 0.6, DEFAULT_SEED);
-    assert.ok(found, 'getShrubAt should resolve points inside shrub volume');
-    assert.equal(found.x, shrub.x);
-    assert.equal(found.y, shrub.y);
-    assert.equal(found.z, shrub.z);
-  }
-});
-
-test('shrub hiding and smoke bombs occlude NPC detection cleanly', () => {
+test('smoke bombs occlude NPC detection cleanly', () => {
   const noWalls = () => false;
   const npcEye = { x: 0.5, y: 2.5, z: 0.5 };
   const forward = { x: 0, z: 1 };
   const playerTarget = { x: 0.5, y: 1.9, z: 5.0 };
-
-  // Crouching inside a shrub hides player from patrolling/suspicious NPCs
-  const shrubHidden = checkNpcDetection(npcEye, forward, playerTarget, true, noWalls, {
-    isHiddenInShrub: true,
-    wasAlert: false,
-  });
-  assert.equal(shrubHidden.visible, false);
-  assert.equal(shrubHidden.reason, 'shrub');
-
-  // If NPC was already ALERT and watched them dive in, they can still be spotted
-  const shrubWhileAlert = checkNpcDetection(npcEye, forward, playerTarget, true, noWalls, {
-    isHiddenInShrub: true,
-    wasAlert: true,
-  });
-  assert.equal(shrubWhileAlert.visible, true);
-
-  // Point-blank NPC bumps into player even in a shrub
-  const pointBlank = checkNpcDetection(
-    npcEye,
-    forward,
-    { x: 0.5, y: 2.0, z: 1.2 },
-    true,
-    noWalls,
-    { isHiddenInShrub: true, wasAlert: false },
-  );
-  assert.equal(pointBlank.visible, true);
 
   // Active smoke cloud between NPC and player blocks line of sight
   const smokeClouds = [{ x: 0.5, y: 2.0, z: 2.8, radius: 2.0 }];

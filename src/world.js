@@ -1,6 +1,6 @@
 // Streaming chunk manager using THREE.InstancedMesh with clean disposal on unload.
 // Renders elevation/slope-shaded terrain, cliffs, snowcaps, bridges, trees, boulders,
-// shoreline reeds, hiding shrubs, and a separate translucent water surface mesh.
+// shoreline reeds, and a separate translucent water surface mesh.
 
 import * as THREE from 'three';
 import {
@@ -16,7 +16,6 @@ import {
 import {
   chunkKey,
   generateChunkData,
-  getShrubAt as getShrubAtMath,
   getTerrainHeight,
   getWaterDepth,
   getWaterSurfaceY,
@@ -120,9 +119,7 @@ function getCoverColor(block) {
     case BLOCK_TYPES.WOOD:
       return block.isPiling ? COLORS.bridgePost : palette.trunk || COLORS.bridgePost;
     case BLOCK_TYPES.LEAVES:
-      return block.highlight
-        ? palette.leavesHighlight || palette.shrubHighlight
-        : palette.leaves || palette.hedge;
+      return block.highlight ? palette.leavesHighlight : palette.leaves || palette.hedge;
     case BLOCK_TYPES.ROCK:
       return palette.rock || COLORS.cliffStone;
     default:
@@ -207,29 +204,11 @@ export class VoxelWorld {
       const lz = bz - data.baseZ;
       const h = data.heights[lz * CHUNK_SIZE + lx];
       if (by <= h) return true;
-      // Only solid cover/bridge/tree/rock blocks collide; shrubs, reeds, and water are non-solid
+      // Only solid cover/bridge/tree/rock blocks collide; reeds and water are non-solid
       return data.coverMap.has(`${lx},${by},${lz}`);
     }
 
     return isBlockSolidAt(bx, by, bz, this.seed);
-  }
-
-  getShrubAt(wx, wy, wz) {
-    const bx = Math.floor(wx);
-    const by = Math.floor(wy);
-    const bz = Math.floor(wz);
-    if (by < 0) return null;
-
-    const { cx, cz } = worldToChunk(bx, bz);
-    const entry = this.chunks.get(chunkKey(cx, cz));
-    if (entry) {
-      const data = entry.data;
-      const lx = bx - data.baseX;
-      const lz = bz - data.baseZ;
-      return data.shrubMap.get(`${lx},${by},${lz}`) || null;
-    }
-
-    return getShrubAtMath(bx, by, bz, this.seed);
   }
 
   buildChunkMeshes(data) {
@@ -388,58 +367,7 @@ export class VoxelWorld {
       }
     }
 
-    // 3. Walk-through leafy hiding shrubs
-    for (const shrub of data.shrubs) {
-      const palette = BIOMES[shrub.biome] || BIOMES.meadow;
-      const jitter = (hashFloat2D(shrub.x * 3, shrub.z * 5, this.seed + 577) - 0.5) * 0.05;
-      const flip = hashFloat2D(shrub.x, shrub.z, this.seed + 823) < 0.5 ? 1 : -1;
-      const cx = shrub.x + 0.5;
-      const cy = shrub.y;
-      const cz = shrub.z + 0.5;
-
-      instances.push({
-        x: cx,
-        y: cy + 0.42,
-        z: cz,
-        sx: 0.94,
-        sy: 0.84,
-        sz: 0.94,
-        hex: palette.shrub,
-        jitter,
-      });
-      instances.push({
-        x: cx,
-        y: cy + 0.9,
-        z: cz,
-        sx: 0.72,
-        sy: 0.3,
-        sz: 0.72,
-        hex: palette.shrubHighlight,
-        jitter: jitter + 0.02,
-      });
-      instances.push({
-        x: cx + 0.32 * flip,
-        y: cy + 0.34,
-        z: cz + 0.3 * flip,
-        sx: 0.4,
-        sy: 0.52,
-        sz: 0.4,
-        hex: palette.shrubHighlight,
-        jitter: jitter - 0.01,
-      });
-      instances.push({
-        x: cx - 0.32 * flip,
-        y: cy + 0.38,
-        z: cz - 0.28 * flip,
-        sx: 0.42,
-        sy: 0.46,
-        sz: 0.42,
-        hex: palette.shrub,
-        jitter: jitter + 0.015,
-      });
-    }
-
-    // 4. Walk-through shoreline reeds
+    // 3. Walk-through shoreline reeds
     if (data.reeds) {
       for (const reed of data.reeds) {
         const cx = reed.x + 0.5;
@@ -482,7 +410,7 @@ export class VoxelWorld {
       }
     }
 
-    // 5. Build opaque terrain/props InstancedMesh
+    // 4. Build opaque terrain/props InstancedMesh
     const geometry = new THREE.BoxGeometry(1, 1, 1);
     const material = new THREE.MeshLambertMaterial({ color: 0xffffff });
     const mesh = new THREE.InstancedMesh(geometry, material, instances.length);
@@ -507,7 +435,7 @@ export class VoxelWorld {
       mesh.instanceColor.needsUpdate = true;
     }
 
-    // 6. Seamless continuous water surface mesh (shared vertices, no internal voxel side walls)
+    // 5. Seamless continuous water surface mesh (shared vertices, no internal voxel side walls)
     let waterMesh = null;
     if (data.waterCells && data.waterCells.length > 0) {
       const waterSurfaceY = getWaterSurfaceY();

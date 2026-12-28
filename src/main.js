@@ -92,10 +92,6 @@ class SoundFX {
     this._noise(0.32, 650, 'lowpass', 0.1);
   }
 
-  playShrubRustle() {
-    this._noise(0.14, 2200, 'highpass', 0.045);
-  }
-
   playClimbStep() {
     this._tone(160, 230, 0.06, 'triangle', 0.035);
   }
@@ -121,10 +117,6 @@ class SoundFX {
   playCollect() {
     this._tone(660, 880, 0.1, 'sine', 0.09);
     setTimeout(() => this._tone(880, 1320, 0.14, 'sine', 0.08), 65);
-  }
-
-  playTrapClick() {
-    this._tone(190, 95, 0.07, 'square', 0.045);
   }
 
   playSuspicious() {
@@ -226,7 +218,6 @@ const elSneak = document.getElementById('hud-sneak');
 const elStealthLabel = document.getElementById('hud-stealth-label');
 const elStealthFill = document.getElementById('hud-stealth-fill');
 const elStealthCard = document.getElementById('hud-stealth-card');
-const elShrubVignette = document.getElementById('shrub-vignette');
 const elAbDJump = document.getElementById('ab-djump');
 const elAbDash = document.getElementById('ab-dash');
 const elAbDashText = document.getElementById('ab-dash-text');
@@ -290,11 +281,8 @@ function updateHud() {
   elScore.textContent = `${score}`;
   elCamera.textContent = player.cameraMode === 'third' ? '3rd Person [C]' : '1st Person [C]';
 
-  elSneak.classList.remove('active', 'hidden-shrub', 'climbing', 'wading', 'swimming', 'water-run');
-  if (player.isHiddenInShrub) {
-    elSneak.textContent = 'HIDDEN';
-    elSneak.classList.add('hidden-shrub');
-  } else if (player.isClimbing || player.isMantling) {
+  elSneak.classList.remove('active', 'climbing', 'wading', 'swimming', 'water-run');
+  if (player.isClimbing || player.isMantling) {
     elSneak.textContent = 'CLIMB';
     elSneak.classList.add('climbing');
   } else if (player.waterState === 'water_running') {
@@ -310,8 +298,6 @@ function updateHud() {
     elSneak.textContent = 'SNEAK';
     elSneak.classList.toggle('active', player.isSneaking);
   }
-
-  elShrubVignette.classList.toggle('active', player.isHiddenInShrub && player.cameraMode === 'first');
 
   // Ninja ability readiness pills
   elAbDJump.classList.toggle('cooldown', player.airJumpsLeft <= 0);
@@ -368,7 +354,6 @@ Object.defineProperties(gameDebug, {
   loadedChunks: { get: () => world.getLoadedChunkCount(), enumerable: true },
   npcCount: { get: () => entities.getNpcCount(), enumerable: true },
   noEnemies: { get: () => noEnemies, enumerable: true },
-  trapCount: { get: () => entities.getTrapCount(), enumerable: true },
   collectibleCount: { get: () => entities.getCollectibleCount(), enumerable: true },
   playerPosition: {
     get: () => ({
@@ -388,7 +373,6 @@ Object.defineProperties(gameDebug, {
   stealthState: { get: () => entities.stealthState, enumerable: true },
   stealthMeter: { get: () => Number(entities.stealthMeter.toFixed(3)), enumerable: true },
   isSneaking: { get: () => player.isSneaking, enumerable: true },
-  isHiddenInShrub: { get: () => player.isHiddenInShrub, enumerable: true },
   isClimbing: { get: () => player.isClimbing || player.isMantling, enumerable: true },
   isDashing: { get: () => player.isDashing, enumerable: true },
   waterState: { get: () => player.waterState || 'dry', enumerable: true },
@@ -400,16 +384,6 @@ Object.defineProperties(gameDebug, {
   waterCells: { get: () => world.getWaterCellCount(), enumerable: true },
   airJumpsLeft: { get: () => player.airJumpsLeft, enumerable: true },
   smokeCloudCount: { get: () => player.smokeClouds.length, enumerable: true },
-  shrubCount: {
-    get: () => {
-      let count = 0;
-      for (const entry of world.chunks.values()) {
-        count += entry.data.shrubs ? entry.data.shrubs.length : 0;
-      }
-      return count;
-    },
-    enumerable: true,
-  },
   gameOver: { get: () => gameOver, enumerable: true },
 });
 Object.freeze(gameDebug);

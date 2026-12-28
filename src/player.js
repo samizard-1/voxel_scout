@@ -1,8 +1,7 @@
 // Agile blocky shinobi controller:
 // - Slim athletic classic shinobi silhouette with teal headband (no katana)
 // - Wall-scaling (Hold Space + Auto-Mantle), Double Jump with magic foot glow
-// - Shadow Dash / Roll (F / Ctrl), Smoke Bomb (G), Crouch & Hide in Shrubs
-// - Camera-facing superimposed ninja eyes when hidden inside a shrub
+// - Shadow Dash / Roll (F / Ctrl), Smoke Bomb (G), Crouch / Sneak
 
 import * as THREE from 'three';
 import { COLORS, PLAYER, SPAWN } from './config.js';
@@ -11,7 +10,6 @@ import { hasLineOfSight } from './world_math.js';
 const CAMERA_EULER = new THREE.Euler(0, 0, 0, 'YXZ');
 const CAM_TARGET = new THREE.Vector3();
 const CAM_DESIRED = new THREE.Vector3();
-const TMP_VEC = new THREE.Vector3();
 
 function disposeObject3D(obj) {
   obj.traverse((child) => {
@@ -65,8 +63,6 @@ export class PlayerController {
     this.pitch = -0.18;
     this.grounded = false;
     this.isSneaking = false;
-    this.isHiddenInShrub = false;
-    this.currentShrub = null;
 
     // Wall-scaling & mantle state (Option A)
     this.isClimbing = false;
@@ -104,7 +100,7 @@ export class PlayerController {
     this.waterRippleTimer = 0;
     this.swimPhase = 0;
 
-    // Transient VFX (magic jump bursts, dash ghosts, shrub leaves, water ripples)
+    // Transient VFX (magic jump bursts, dash ghosts, water ripples)
     this.vfxList = [];
 
     // Animation timers
@@ -113,18 +109,12 @@ export class PlayerController {
     this.walkPhase = 0;
     this.idleTime = 0;
     this.landSquash = 0;
-    this.blinkTimer = 2.4;
-    this.blinkDuration = 0;
 
     this.camPos = new THREE.Vector3();
     this.camInitialized = false;
 
     this.mesh = this._createCharacterMesh();
     this.scene.add(this.mesh);
-
-    this.shrubEyesGroup = this._createShrubEyesMesh();
-    this.shrubEyesGroup.visible = false;
-    this.scene.add(this.shrubEyesGroup);
 
     this._bindEvents();
     this.reset();
@@ -377,59 +367,6 @@ export class PlayerController {
     return root;
   }
 
-  _createShrubEyesMesh() {
-    const group = new THREE.Group();
-
-    const matShadow = new THREE.MeshBasicMaterial({ color: 0x0b111c });
-    const matWhite = new THREE.MeshBasicMaterial({ color: COLORS.ninjaEyeWhite });
-    const matPupil = new THREE.MeshBasicMaterial({ color: COLORS.ninjaEyePupil });
-    const matTealTrim = new THREE.MeshBasicMaterial({ color: COLORS.ninjaHeadband });
-
-    // Crisp shadowed eye slit superimposed on the shrub exterior
-    const slitBack = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.16, 0.02), matShadow);
-    group.add(slitBack);
-
-    // Subtle teal headband peek along top edge of the slit so it reads unmistakably as our ninja
-    const browTrim = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.026, 0.024), matTealTrim);
-    browTrim.position.set(0, 0.088, 0.002);
-    group.add(browTrim);
-
-    // Eye scale container for quick blinking
-    const blinkGroup = new THREE.Group();
-    group.add(blinkGroup);
-    this.shrubEyesBlinkGroup = blinkGroup;
-
-    const eyeGeo = new THREE.BoxGeometry(0.145, 0.082, 0.022);
-    const leftEye = new THREE.Mesh(eyeGeo, matWhite);
-    leftEye.position.set(-0.12, -0.005, 0.012);
-    const rightEye = new THREE.Mesh(eyeGeo, matWhite);
-    rightEye.position.set(0.12, -0.005, 0.012);
-    blinkGroup.add(leftEye, rightEye);
-
-    // Dark expressive pupils that glance subtly left/right
-    const pupilGeo = new THREE.BoxGeometry(0.064, 0.064, 0.024);
-    const leftPupil = new THREE.Mesh(pupilGeo, matPupil);
-    leftPupil.position.set(-0.12, -0.005, 0.018);
-    const rightPupil = new THREE.Mesh(pupilGeo, matPupil);
-    rightPupil.position.set(0.12, -0.005, 0.018);
-    blinkGroup.add(leftPupil, rightPupil);
-    this.shrubPupilL = leftPupil;
-    this.shrubPupilR = rightPupil;
-
-    // Slight angled upper shadow lids for that narrowed sneaky ninja squint
-    const lidGeo = new THREE.BoxGeometry(0.16, 0.032, 0.026);
-    const lidL = new THREE.Mesh(lidGeo, matShadow);
-    lidL.position.set(-0.12, 0.042, 0.018);
-    lidL.rotation.z = -0.14;
-    const lidR = new THREE.Mesh(lidGeo, matShadow);
-    lidR.position.set(0.12, 0.042, 0.018);
-    lidR.rotation.z = 0.14;
-    blinkGroup.add(lidL, lidR);
-
-    group.renderOrder = 2;
-    return group;
-  }
-
   _bindEvents() {
     this._onKeyDown = (e) => {
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
@@ -522,8 +459,6 @@ export class PlayerController {
     this.pitch = -0.2;
     this.grounded = true;
     this.isSneaking = false;
-    this.isHiddenInShrub = false;
-    this.currentShrub = null;
 
     this.isClimbing = false;
     this.climbUsed = 0;
@@ -557,7 +492,6 @@ export class PlayerController {
     this._syncVisibility();
     this._syncVisuals(0, 0);
     this._updateCamera(1);
-    this._updateShrubEyes(0);
   }
 
   takeDamage(amount, knockDirX = 0, knockDirZ = 0) {
@@ -646,21 +580,6 @@ export class PlayerController {
         }
         return { bx, bz, nx, nz };
       }
-    }
-    return null;
-  }
-
-  _findPlayerShrub() {
-    const probes = [
-      [0, 0],
-      [0.14, 0],
-      [-0.14, 0],
-      [0, 0.14],
-      [0, -0.14],
-    ];
-    for (const [ox, oz] of probes) {
-      const s = this.world.getShrubAt(this.x + ox, this.y + 0.25, this.z + oz);
-      if (s) return s;
     }
     return null;
   }
@@ -760,39 +679,6 @@ export class PlayerController {
       mat: ghostMat,
       age: 0,
       duration: 0.28,
-    });
-  }
-
-  _spawnShrubRustle(shrub) {
-    const group = new THREE.Group();
-    group.position.set(shrub.x + 0.5, shrub.y + 0.65, shrub.z + 0.5);
-
-    const leaves = [];
-    const leafGeo = new THREE.BoxGeometry(0.1, 0.05, 0.1);
-    for (let i = 0; i < 6; i++) {
-      const angle = (i / 6) * Math.PI * 2 + Math.random() * 0.5;
-      const mat = new THREE.MeshLambertMaterial({
-        color: i % 2 === 0 ? 0x4ade80 : 0x2ea043,
-      });
-      const leaf = new THREE.Mesh(leafGeo, mat);
-      leaf.position.set(Math.cos(angle) * 0.25, 0, Math.sin(angle) * 0.25);
-      group.add(leaf);
-      leaves.push({
-        mesh: leaf,
-        vx: Math.cos(angle) * (1.2 + Math.random() * 0.8),
-        vy: 1.6 + Math.random() * 1.1,
-        vz: Math.sin(angle) * (1.2 + Math.random() * 0.8),
-        rotSpeed: (Math.random() - 0.5) * 9,
-      });
-    }
-
-    this.scene.add(group);
-    this.vfxList.push({
-      type: 'leaves',
-      group,
-      leaves,
-      age: 0,
-      duration: 0.55,
     });
   }
 
@@ -906,7 +792,7 @@ export class PlayerController {
   }
 
   _updateVfx(dt) {
-    // 1. Transient bursts (magic jump, afterimages, shrub leaves)
+    // 1. Transient bursts (magic jump, afterimages, water ripples)
     for (let i = this.vfxList.length - 1; i >= 0; i--) {
       const vfx = this.vfxList[i];
       vfx.age += dt;
@@ -933,16 +819,6 @@ export class PlayerController {
         }
       } else if (vfx.type === 'afterimage') {
         vfx.mat.opacity = (1 - t) * 0.45;
-      } else if (vfx.type === 'leaves') {
-        for (const leaf of vfx.leaves) {
-          leaf.vy -= 7.5 * dt;
-          leaf.mesh.position.x += leaf.vx * dt;
-          leaf.mesh.position.y += leaf.vy * dt;
-          leaf.mesh.position.z += leaf.vz * dt;
-          leaf.mesh.rotation.x += leaf.rotSpeed * dt;
-          leaf.mesh.rotation.z += leaf.rotSpeed * dt;
-          leaf.mesh.scale.setScalar(Math.max(0.01, 1 - t));
-        }
       } else if (vfx.type === 'waterRipple') {
         const expand = 0.8 + t * (vfx.intense ? 2.4 : 1.9);
         vfx.ring.scale.set(expand, expand, 1);
@@ -964,7 +840,7 @@ export class PlayerController {
       }
     }
 
-    // 2. Active Smoke Bomb clouds (block NPC LOS + vision cones)
+    // 2. Active Smoke Bomb clouds (block NPC LOS)
     for (let i = this.smokeClouds.length - 1; i >= 0; i--) {
       const cloud = this.smokeClouds[i];
       cloud.age += dt;
@@ -1013,7 +889,6 @@ export class PlayerController {
       this._dashJustPressed = false;
       this._smokeJustPressed = false;
       this._updateCamera(dt);
-      this._updateShrubEyes(dt);
       return;
     }
 
@@ -1093,10 +968,8 @@ export class PlayerController {
         this.landSquash = 0.55;
       }
 
-      this._updateShrubState();
       this._syncVisuals(dt, 0);
       this._updateCamera(dt);
-      this._updateShrubEyes(dt);
       return;
     }
 
@@ -1176,10 +1049,8 @@ export class PlayerController {
               this.mantleStart = { x: this.x, y: this.y, z: this.z };
               this.mantleEnd = { x: targetX, y: targetY, z: targetZ };
               if (this.sfx) this.sfx.playMantle();
-              this._updateShrubState();
               this._syncVisuals(dt, 0);
               this._updateCamera(dt);
-              this._updateShrubEyes(dt);
               return;
             }
           }
@@ -1211,10 +1082,8 @@ export class PlayerController {
           this.vz = 0;
           this.grounded = false;
 
-          this._updateShrubState();
           this._syncVisuals(dt, 0);
           this._updateCamera(dt);
-          this._updateShrubEyes(dt);
           return;
         }
       }
@@ -1487,37 +1356,14 @@ export class PlayerController {
       this.airJumpsLeft = PLAYER.maxAirJumps;
     }
 
-    this._updateShrubState();
-
     this._syncVisuals(dt, postHorizSpeed);
     this._updateCamera(dt);
-    this._updateShrubEyes(dt);
-  }
-
-  _updateShrubState() {
-    const prevHidden = this.isHiddenInShrub;
-    const prevShrub = this.currentShrub;
-
-    const shrub = this._findPlayerShrub();
-    this.currentShrub = shrub;
-    this.isHiddenInShrub =
-      Boolean(shrub) && this.isSneaking && !this.isClimbing && !this.isMantling && !this.isDashing;
-
-    if (this.isHiddenInShrub !== prevHidden) {
-      const rustleTarget = this.currentShrub || prevShrub;
-      if (rustleTarget) {
-        this._spawnShrubRustle(rustleTarget);
-      }
-      if (this.sfx) this.sfx.playShrubRustle();
-      this._syncVisibility();
-    }
   }
 
   _syncVisibility() {
     const thirdPerson = this.cameraMode === 'third';
     const invulnFlash = this.invulnTimer <= 0 || Math.floor(this.invulnTimer * 16) % 2 === 0;
-    this.mesh.visible = thirdPerson && !this.isHiddenInShrub && invulnFlash;
-    this.shrubEyesGroup.visible = thirdPerson && this.isHiddenInShrub;
+    this.mesh.visible = thirdPerson && invulnFlash;
   }
 
   _syncVisuals(dt, horizSpeed = 0) {
@@ -1832,56 +1678,6 @@ export class PlayerController {
     this.ribbonR.piv.rotation.x = lerp(this.ribbonR.piv.rotation.x, rPivX, smooth);
     this.ribbonR.piv.rotation.z = lerp(this.ribbonR.piv.rotation.z, 0.14 + flutterR * 0.35, smooth);
     this.ribbonR.tipPiv.rotation.x = lerp(this.ribbonR.tipPiv.rotation.x, rTipX, smooth);
-  }
-
-  _updateShrubEyes(dt) {
-    if (!this.isHiddenInShrub || !this.currentShrub || this.cameraMode !== 'third') {
-      this.shrubEyesGroup.visible = false;
-      return;
-    }
-
-    this.shrubEyesGroup.visible = true;
-
-    // Position the eyes cleanly on the camera-facing exterior of the shrub
-    const shrubCenterX = this.currentShrub.x + 0.5;
-    const shrubCenterY = this.currentShrub.y + 0.58;
-    const shrubCenterZ = this.currentShrub.z + 0.5;
-
-    TMP_VEC.set(
-      this.camera.position.x - shrubCenterX,
-      this.camera.position.y - shrubCenterY,
-      this.camera.position.z - shrubCenterZ,
-    );
-    const len = TMP_VEC.length() || 1;
-    TMP_VEC.divideScalar(len);
-
-    // Offset outside the 0.94-wide bush shell toward camera so eyes sit crisply on top of foliage
-    const offsetDist = 0.57;
-    this.shrubEyesGroup.position.set(
-      shrubCenterX + TMP_VEC.x * offsetDist,
-      shrubCenterY + TMP_VEC.y * 0.18,
-      shrubCenterZ + TMP_VEC.z * offsetDist,
-    );
-    this.shrubEyesGroup.lookAt(this.camera.position);
-
-    // Periodic natural blink
-    if (this.blinkDuration > 0) {
-      this.blinkDuration = Math.max(0, this.blinkDuration - dt);
-      const blinkProgress = Math.sin((this.blinkDuration / 0.13) * Math.PI);
-      this.shrubEyesBlinkGroup.scale.y = Math.max(0.08, 1 - blinkProgress * 0.92);
-    } else {
-      this.shrubEyesBlinkGroup.scale.y = 1;
-      this.blinkTimer -= dt;
-      if (this.blinkTimer <= 0) {
-        this.blinkDuration = 0.13;
-        this.blinkTimer = 2.1 + Math.random() * 2.2;
-      }
-    }
-
-    // Subtle sneaky pupil glance left/right
-    const glance = Math.sin(this.idleTime * 1.45) * 0.022;
-    this.shrubPupilL.position.x = -0.12 + glance;
-    this.shrubPupilR.position.x = 0.12 + glance;
   }
 
   _updateCamera(dt) {

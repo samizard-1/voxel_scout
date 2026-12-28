@@ -22,7 +22,6 @@ export const BLOCK_TYPES = {
   PILLAR: 3,
   HEDGE: 4,
   ARCH: 5,
-  SHRUB: 6, // Walk-through leafy foliage for crouch-hiding
   WATER: 7, // Non-solid water column below sea level
   BRIDGE: 8, // Solid wooden bridge deck / stepping stone
   WOOD: 9, // Solid tree trunk / timber post
@@ -50,8 +49,6 @@ export const BIOMES = {
     pillar: 0xd4cab2,
     hedge: 0x3b8c42,
     arch: 0xede6d5,
-    shrub: 0x2ea043,
-    shrubHighlight: 0x4ade80,
     trunk: 0x8b5e3c,
     leaves: 0x3fa34d,
     leavesHighlight: 0x62c466,
@@ -67,8 +64,6 @@ export const BIOMES = {
     pillar: 0xdccfb8,
     hedge: 0x4b9949,
     arch: 0xf4eee0,
-    shrub: 0x3fa648,
-    shrubHighlight: 0x63d166,
     trunk: 0x8f6642,
     leaves: 0x4db853,
     leavesHighlight: 0x74d672,
@@ -84,8 +79,6 @@ export const BIOMES = {
     pillar: 0xcbc4b4,
     hedge: 0x3b8c42,
     arch: 0xe3ded1,
-    shrub: 0x2ea043,
-    shrubHighlight: 0x4ade80,
     trunk: 0x7f5539,
     leaves: 0x3da34d,
     leavesHighlight: 0x60c966,
@@ -101,8 +94,6 @@ export const BIOMES = {
     pillar: 0xd8cdb8,
     hedge: 0x6ba353,
     arch: 0xf2ece0,
-    shrub: 0x4d9a42,
-    shrubHighlight: 0x74c655,
     trunk: 0x8c6849,
     leaves: 0x65a34e,
     leavesHighlight: 0x86c468,
@@ -118,8 +109,6 @@ export const BIOMES = {
     pillar: 0xd9b38c,
     hedge: 0x769e49,
     arch: 0xf5e0c6,
-    shrub: 0x558f3d,
-    shrubHighlight: 0x84b856,
     trunk: 0x7a5138,
     leaves: 0x6a994e,
     leavesHighlight: 0x8cb866,
@@ -135,8 +124,6 @@ export const BIOMES = {
     pillar: 0xbfc6cf,
     hedge: 0x2d7a47,
     arch: 0xe2e6ec,
-    shrub: 0x248248,
-    shrubHighlight: 0x3cb367,
     trunk: 0x634532,
     leaves: 0x236e46,
     leavesHighlight: 0x338f5c,
@@ -152,8 +139,6 @@ export const BIOMES = {
     pillar: 0xcbd5e1,
     hedge: 0x246b48,
     arch: 0xf1f5f9,
-    shrub: 0x24734d,
-    shrubHighlight: 0x3b9668,
     trunk: 0x543c2c,
     leaves: 0x1e5c40,
     leavesHighlight: 0x2d7d57,
@@ -191,19 +176,6 @@ export const COLORS = {
   npcVisorPatrol: 0x38bdf8,
   npcVisorSuspicious: 0xfacc15,
   npcVisorAlert: 0xff4444,
-
-  conePatrol: 0x14b8a6,
-  coneSuspicious: 0xfacc15,
-  coneAlert: 0xef4444,
-
-  spikeBase: 0x64748b,
-  spikeWarning: 0xf59e0b,
-  spikeActive: 0xf43f5e,
-  spikeMetal: 0xf1f5f9,
-
-  laserEmitter: 0x475569,
-  laserWarning: 0xfbbf24,
-  laserBeam: 0xff3b8d,
 
   collectible: 0xffd700,
   collectibleGlow: 0xfff3a0,
@@ -275,23 +247,9 @@ export const PLAYER = {
   waterJumpVelocity: 8.1,
 };
 
-export const TRAPS = {
-  spike: {
-    idleDuration: 2.0,
-    warningDuration: 1.0,
-    activeDuration: 1.5,
-  },
-  laser: {
-    offDuration: 1.8,
-    warningDuration: 0.7,
-    onDuration: 1.8,
-  },
-};
-
 export const NPC = {
   visionRange: 11.0,
   sneakRangeMultiplier: 0.65, // 35% range reduction when sneaking
-  shrubRevealDistance: 1.35, // Point-blank reveal distance inside a shrub
   fovDegrees: 65,
   fovHalfRad: ((65 * Math.PI) / 180) * 0.5,
   patrolSpeed: 2.6,
