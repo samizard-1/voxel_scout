@@ -553,3 +553,10 @@ function animate(now) {
 
 updateHud();
 requestAnimationFrame(animate);
+
+// Register offline Service Worker on secure origins (HTTPS or localhost)
+if ('serviceWorker' in navigator && !urlParams.has('no-sw') && window.isSecureContext) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+  });
+}
