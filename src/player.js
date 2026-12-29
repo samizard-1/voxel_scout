@@ -47,6 +47,11 @@ export class PlayerController {
     this._dashJustPressed = false;
     this._smokeJustPressed = false;
 
+    this.virtualMoveForward = 0;
+    this.virtualMoveRight = 0;
+    this.virtualJumpHeld = false;
+    this.virtualSneakHeld = false;
+
     this.pointerLocked = false;
     this.cameraMode = 'third'; // 'third' (default) | 'first'
 
@@ -403,6 +408,7 @@ export class PlayerController {
 
     this._onBlur = () => {
       this.keys.clear();
+      this.clearVirtualInputs();
     };
 
     window.addEventListener('keydown', this._onKeyDown);
@@ -410,6 +416,46 @@ export class PlayerController {
     window.addEventListener('mousemove', this._onMouseMove);
     window.addEventListener('blur', this._onBlur);
     document.addEventListener('pointerlockchange', this._onPointerLockChange);
+  }
+
+  setVirtualMove(right, forward) {
+    this.virtualMoveRight = Math.max(-1, Math.min(1, Number(right) || 0));
+    this.virtualMoveForward = Math.max(-1, Math.min(1, Number(forward) || 0));
+  }
+
+  setVirtualJumpHeld(held) {
+    this.virtualJumpHeld = Boolean(held);
+  }
+
+  setVirtualSneakHeld(held) {
+    this.virtualSneakHeld = Boolean(held);
+  }
+
+  triggerJump() {
+    this._spaceJustPressed = true;
+  }
+
+  triggerDash() {
+    this._dashJustPressed = true;
+  }
+
+  triggerSmoke() {
+    this._smokeJustPressed = true;
+  }
+
+  applyLookDelta(dx, dy, sensitivity = 0.0055) {
+    this.yaw -= dx * sensitivity;
+    this.pitch = Math.max(PLAYER.minPitch, Math.min(PLAYER.maxPitch, this.pitch - dy * sensitivity));
+  }
+
+  clearVirtualInputs() {
+    this.virtualMoveForward = 0;
+    this.virtualMoveRight = 0;
+    this.virtualJumpHeld = false;
+    this.virtualSneakHeld = false;
+    this._spaceJustPressed = false;
+    this._dashJustPressed = false;
+    this._smokeJustPressed = false;
   }
 
   requestPointerLock() {
@@ -480,9 +526,7 @@ export class PlayerController {
     this.waterRippleTimer = 0;
     this.swimPhase = 0;
 
-    this._spaceJustPressed = false;
-    this._dashJustPressed = false;
-    this._smokeJustPressed = false;
+    this.clearVirtualInputs();
 
     this.hearts = PLAYER.maxHearts;
     this.invulnTimer = 0;
@@ -914,7 +958,8 @@ export class PlayerController {
     }
 
     // Sneak / Crouch state (stay crouched if standing would clip a low ceiling)
-    const wantsSneak = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const wantsSneak =
+      this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.virtualSneakHeld;
     if (wantsSneak && !this.isClimbing && !this.isMantling) {
       this.isSneaking = true;
     } else if (this.isSneaking) {
@@ -924,8 +969,8 @@ export class PlayerController {
     }
 
     // Movement input relative to camera yaw
-    let moveForward = 0;
-    let moveRight = 0;
+    let moveForward = this.virtualMoveForward;
+    let moveRight = this.virtualMoveRight;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveForward += 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveForward -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveRight += 1;
@@ -939,6 +984,7 @@ export class PlayerController {
     let dirX = fwdX * moveForward + rightX * moveRight;
     let dirZ = fwdZ * moveForward + rightZ * moveRight;
     const dirLen = Math.hypot(dirX, dirZ);
+    const moveScale = dirLen > 1e-4 ? Math.min(1, dirLen) : 0;
     if (dirLen > 1e-4) {
       dirX /= dirLen;
       dirZ /= dirLen;
@@ -1011,7 +1057,7 @@ export class PlayerController {
     }
 
     // --- 3. Wall-Scaling (Option A: Hold Space into a wall -> climb + auto-mantle) ---
-    const spaceHeld = this.keys.has('Space');
+    const spaceHeld = this.keys.has('Space') || this.virtualJumpHeld;
     const wallCandidate = spaceHeld && !this.isDashing ? this._findClimbableWall(dirX, dirZ) : null;
 
     if (this.isClimbing) {
@@ -1179,8 +1225,8 @@ export class PlayerController {
       } else {
         speed = this.isSneaking ? PLAYER.sneakSpeed : PLAYER.walkSpeed;
       }
-      this.vx = dirX * speed + this.knockVx;
-      this.vz = dirZ * speed + this.knockVz;
+      this.vx = dirX * speed * moveScale + this.knockVx;
+      this.vz = dirZ * speed * moveScale + this.knockVz;
     }
 
     // Decay knockback smoothly

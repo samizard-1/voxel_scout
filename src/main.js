@@ -7,6 +7,7 @@ import { getBiomeAt, worldToChunk } from './world_math.js';
 import { VoxelWorld } from './world.js';
 import { PlayerController } from './player.js';
 import { EntityManager } from './entities.js';
+import { TouchControls } from './touch_controls.js';
 
 class SoundFX {
   constructor() {
@@ -202,6 +203,19 @@ const noEnemies =
   urlParams.get('noEnemies') === '1' ||
   urlParams.get('noEnemies') === 'true';
 
+const modeParam = (urlParams.get('mode') || '').toLowerCase();
+const touchParam = urlParams.get('touch');
+const isTouchMode =
+  modeParam === 'mobile' || touchParam === '1' || touchParam === 'true'
+    ? true
+    : modeParam === 'desktop' || touchParam === '0' || touchParam === 'false'
+      ? false
+      : Boolean(window.matchMedia && window.matchMedia('(pointer: coarse) and (hover: none)').matches);
+
+if (isTouchMode) {
+  document.body.classList.add('touch-mode');
+}
+
 const sfx = new SoundFX();
 const world = new VoxelWorld(scene, DEFAULT_SEED);
 const entities = new EntityManager(scene, world, sfx, { noEnemies });
@@ -229,6 +243,9 @@ const elBiome = document.getElementById('hud-biome');
 const elScore = document.getElementById('hud-score');
 const elHearts = document.getElementById('hud-hearts');
 const elCamera = document.getElementById('hud-camera');
+const elCameraCard = document.getElementById('hud-camera-card');
+const elTouchControls = document.getElementById('touch-controls');
+const elRotateOverlay = document.getElementById('rotate-overlay');
 const elSneak = document.getElementById('hud-sneak');
 const elStealthLabel = document.getElementById('hud-stealth-label');
 const elStealthFill = document.getElementById('hud-stealth-fill');
@@ -245,6 +262,44 @@ const elRestartBtn = document.getElementById('btn-restart');
 const elGameOverOverlay = document.getElementById('gameover-overlay');
 const elGameOverScore = document.getElementById('gameover-score');
 const elGameOverRestart = document.getElementById('btn-gameover-restart');
+
+let portraitBlocked = false;
+let touchControls = null;
+
+if (isTouchMode) {
+  touchControls = new TouchControls({
+    mountEl: elTouchControls,
+    rotateOverlayEl: elRotateOverlay,
+    player,
+    sfx,
+    onOrientationChange: (blocked) => {
+      portraitBlocked = blocked;
+    },
+  });
+  portraitBlocked = touchControls.isPortrait();
+
+  elCameraCard.addEventListener('click', (e) => {
+    e.stopPropagation();
+    sfx.unlock();
+    player.toggleCameraMode();
+    updateHud();
+  });
+
+  window.addEventListener(
+    'pointerdown',
+    () => {
+      sfx.unlock();
+    },
+    { passive: true },
+  );
+  window.addEventListener(
+    'touchstart',
+    () => {
+      sfx.unlock();
+    },
+    { passive: true },
+  );
+}
 
 function restartGame() {
   sfx.unlock();
@@ -268,7 +323,7 @@ elGameOverRestart.addEventListener('click', (e) => {
 
 renderer.domElement.addEventListener('click', () => {
   sfx.unlock();
-  if (!gameOver) {
+  if (!gameOver && !isTouchMode) {
     player.requestPointerLock();
   }
 });
@@ -281,11 +336,18 @@ window.addEventListener(
   { passive: true },
 );
 
-window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
+function syncViewportSize() {
+  const width = window.visualViewport ? window.visualViewport.width : window.innerWidth;
+  const height = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  camera.aspect = width / Math.max(1, height);
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-});
+  renderer.setSize(width, height);
+}
+
+window.addEventListener('resize', syncViewportSize);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncViewportSize);
+}
 
 function updateHud() {
   const { cx, cz } = worldToChunk(player.x, player.z);
@@ -295,7 +357,13 @@ function updateHud() {
   elChunk.textContent = `Chunk (${cx}, ${cz})`;
   elBiome.textContent = biomeName;
   elScore.textContent = `${score}`;
-  elCamera.textContent = player.cameraMode === 'third' ? '3rd Person [C]' : '1st Person [C]';
+  elCamera.textContent = isTouchMode
+    ? player.cameraMode === 'third'
+      ? '3rd'
+      : '1st'
+    : player.cameraMode === 'third'
+      ? '3rd Person [C]'
+      : '1st Person [C]';
 
   elSneak.classList.remove('active', 'climbing', 'wading', 'swimming', 'water-run');
   if (player.isClimbing || player.isMantling) {
@@ -330,12 +398,20 @@ function updateHud() {
       Math.max(0, Math.min(1, player.waterRunStamina / PLAYER.waterRunMaxDuration)) * 100,
     );
     elAbWaterRun.classList.toggle('cooldown', staminaPct < 20);
+    elAbWaterRun.classList.toggle(
+      'water-active',
+      player.waterState === 'water_running' || staminaPct < 99,
+    );
     elAbWaterRunText.textContent =
       player.waterState === 'water_running'
         ? `Water Run ${staminaPct}%`
         : staminaPct < 99
           ? `Water Run ${staminaPct}%`
           : 'Water Run';
+  }
+
+  if (touchControls) {
+    touchControls.syncState(player);
   }
 
   // Hearts display
@@ -408,6 +484,8 @@ Object.defineProperties(gameDebug, {
   airJumpsLeft: { get: () => player.airJumpsLeft, enumerable: true },
   smokeCloudCount: { get: () => player.smokeClouds.length, enumerable: true },
   gameOver: { get: () => gameOver, enumerable: true },
+  touchMode: { get: () => isTouchMode, enumerable: true },
+  portraitBlocked: { get: () => portraitBlocked, enumerable: true },
 });
 Object.freeze(gameDebug);
 Object.defineProperty(window, '__GAME__', {
@@ -428,7 +506,9 @@ function animate(now) {
   lastTime = now;
   const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
 
-  if (!gameOver) {
+  const isPaused = gameOver || portraitBlocked;
+
+  if (!isPaused) {
     player.update(dt, false);
     syncWorldStreaming();
     entities.update(
