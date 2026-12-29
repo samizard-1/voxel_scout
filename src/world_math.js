@@ -5,9 +5,11 @@ import {
   BLOCK_TYPES,
   CHUNK_SIZE,
   DEFAULT_SEED,
+  FIREBALL,
   NPC,
   SPAWN,
   TERRAIN,
+  TOWER,
 } from './config.js';
 
 const MAX_CACHE_ENTRIES = 240;
@@ -516,6 +518,130 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     }
   }
 
+  // 0b. Control Towers (1 guaranteed in chunk (1,1) ahead of spawn; sparse across 2x2 macro-cells)
+  const towers = [];
+  const macroX = Math.floor(cx / 2);
+  const macroZ = Math.floor(cz / 2);
+  let wantsTower = false;
+  if (macroX === 0 && macroZ === 0) {
+    wantsTower = cx === 1 && cz === 1;
+  } else {
+    const macroHash = hash2D(macroX, macroZ, seed ^ 0x3a91c5b3);
+    const chosenLx = macroHash & 1;
+    const chosenLz = (macroHash >>> 1) & 1;
+    const spawnRoll = ((macroHash >>> 8) & 0xff) / 255;
+    wantsTower = cx === macroX * 2 + chosenLx && cz === macroZ * 2 + chosenLz && spawnRoll < 0.78;
+  }
+
+  if (wantsTower) {
+    const candidates = [];
+    for (let lz = 3; lz <= CHUNK_SIZE - 4; lz++) {
+      for (let lx = 3; lx <= CHUNK_SIZE - 4; lx++) {
+        candidates.push([lx, lz]);
+      }
+    }
+
+    if (cx === 1 && cz === 1) {
+      candidates.sort(
+        (a, b) =>
+          Math.hypot(a[0] - 6, a[1] - 6) - Math.hypot(b[0] - 6, b[1] - 6),
+      );
+    } else {
+      for (let i = candidates.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        const tmp = candidates[i];
+        candidates[i] = candidates[j];
+        candidates[j] = tmp;
+      }
+    }
+
+    for (const [tlx, tlz] of candidates) {
+      const foot = [];
+      let minH = 99;
+      let maxH = -99;
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const lx = tlx + dx;
+          const lz = tlz + dz;
+          foot.push([lx, lz]);
+          const ch = heightAt(lx, lz);
+          if (ch < minH) minH = ch;
+          if (ch > maxH) maxH = ch;
+        }
+      }
+
+      if (maxH - minH > 2) continue;
+      if (!canPlaceFootprint(foot, 1, true)) continue;
+
+      const baseTop = maxH + 1;
+      const platformY = baseTop + TOWER.shaftHeight - 1;
+
+      // Foundation fill up to baseTop (corners trimmed at baseTop)
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const lx = tlx + dx;
+          const lz = tlz + dz;
+          const isCorner = Math.abs(dx) === 1 && Math.abs(dz) === 1;
+          const groundH = heightAt(lx, lz);
+          for (let y = groundH + 1; y <= baseTop; y++) {
+            const useTrim = y === baseTop && isCorner;
+            addCoverBlock(
+              lx,
+              y,
+              lz,
+              useTrim ? BLOCK_TYPES.TOWER_TRIM : BLOCK_TYPES.TOWER_STONE,
+            );
+          }
+        }
+      }
+
+      // Solid masonry shaft with mid-band corner trim and alternating masonry accent
+      for (let y = baseTop + 1; y < platformY; y++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const lx = tlx + dx;
+            const lz = tlz + dz;
+            const isCorner = Math.abs(dx) === 1 && Math.abs(dz) === 1;
+            if (isCorner && y === baseTop + 2) {
+              addCoverBlock(lx, y, lz, BLOCK_TYPES.TOWER_TRIM);
+            } else {
+              const isAccent = !isCorner && ((dx + dz + y) & 1) === 0;
+              addCoverBlock(lx, y, lz, BLOCK_TYPES.TOWER_STONE, { isAccent });
+            }
+          }
+        }
+      }
+
+      // Lookout platform: stone center, trimmed outer rim (keep platformY + 1 open for clear sightlines)
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const lx = tlx + dx;
+          const lz = tlz + dz;
+          const isCenter = dx === 0 && dz === 0;
+          addCoverBlock(
+            lx,
+            platformY,
+            lz,
+            isCenter ? BLOCK_TYPES.TOWER_STONE : BLOCK_TYPES.TOWER_TRIM,
+          );
+          occupied[lz * CHUNK_SIZE + lx] = 1;
+        }
+      }
+
+      towers.push({
+        id: `tower:${cx},${cz}:0`,
+        x: baseX + tlx + 0.5,
+        y: platformY + 1,
+        z: baseZ + tlz + 0.5,
+        baseY: maxH + 1,
+        platformY,
+        initialYaw: cx === 1 && cz === 1 ? -Math.PI * 0.75 - 0.25 : rng() * Math.PI * 2,
+        scanDir: cx === 1 && cz === 1 ? 1 : rng() < 0.5 ? 1 : -1,
+      });
+      break;
+    }
+  }
+
   // 1. Place deterministic cover structures (low walls, hedges, pillars, arches) on dry land
   const structureCount = 3 + Math.floor(rng() * 3); // 3..5 structures per dry chunk
   for (let s = 0; s < structureCount; s++) {
@@ -947,6 +1073,7 @@ export function generateChunkData(cx, cz, seed = DEFAULT_SEED) {
     reeds,
     collectibles,
     npcs,
+    towers,
   };
 
   if (chunkDataCache.size >= MAX_CACHE_ENTRIES) {
@@ -1185,5 +1312,161 @@ export function checkNpcDetection(
     visible: los,
     reason: los ? 'seen' : 'occluded',
     distance,
+  };
+}
+
+/**
+ * Pure multi-stage detection check for Control Tower mage enemies:
+ * 1. 3D distance <= effective vision range (reduced when sneaking)
+ * 2. Horizontal angle <= TOWER half-FOV (skipped when ignoreFov is true)
+ * 3. Smoke bomb occlusion
+ * 4. Unobstructed 3D DDA line-of-sight
+ */
+export function checkTowerDetection(
+  towerEye,
+  towerForward,
+  playerTarget,
+  isSneaking,
+  isSolidFn,
+  options = {},
+) {
+  const { smokeClouds = [], ignoreFov = false } = options;
+
+  const dx = playerTarget.x - towerEye.x;
+  const dy = playerTarget.y - towerEye.y;
+  const dz = playerTarget.z - towerEye.z;
+
+  const distSq = dx * dx + dy * dy + dz * dz;
+  const distance = Math.sqrt(distSq);
+  const effectiveRange = isSneaking
+    ? TOWER.visionRange * TOWER.sneakRangeMultiplier
+    : TOWER.visionRange;
+
+  if (distSq > effectiveRange * effectiveRange) {
+    return { visible: false, reason: 'range', distance };
+  }
+
+  if (!ignoreFov) {
+    const horizDist = Math.hypot(dx, dz);
+    if (horizDist > 1e-4) {
+      const fwdLen = Math.hypot(towerForward.x, towerForward.z) || 1;
+      const dot = (dx * towerForward.x + dz * towerForward.z) / (horizDist * fwdLen);
+      const cosHalfFov = Math.cos(TOWER.fovHalfRad);
+      if (dot < cosHalfFov) {
+        return { visible: false, reason: 'fov', distance };
+      }
+    }
+  }
+
+  if (isSegmentBlockedBySmoke(towerEye, playerTarget, smokeClouds)) {
+    return { visible: false, reason: 'smoke', distance };
+  }
+
+  const los = hasLineOfSight(towerEye, playerTarget, isSolidFn);
+  return {
+    visible: los,
+    reason: los ? 'seen' : 'occluded',
+    distance,
+  };
+}
+
+function solveQuadraticTime(rx, ry, rz, vx, vy, vz, speed) {
+  const c = rx * rx + ry * ry + rz * rz;
+  if (c < 1e-8) return 0;
+
+  const a = vx * vx + vy * vy + vz * vz - speed * speed;
+  const b = 2 * (rx * vx + ry * vy + rz * vz);
+
+  if (Math.abs(a) < 1e-6) {
+    return b < -1e-6 ? -c / b : null;
+  }
+
+  const disc = b * b - 4 * a * c;
+  if (disc < 0) return null;
+
+  const sqrtD = Math.sqrt(disc);
+  const t1 = (-b - sqrtD) / (2 * a);
+  const t2 = (-b + sqrtD) / (2 * a);
+
+  let best = null;
+  if (t1 > 1e-6) best = t1;
+  if (t2 > 1e-6 && (best === null || t2 < best)) best = t2;
+  return best;
+}
+
+/**
+ * Solves exact 3D linear intercept for a fireball launched at `origin` with
+ * constant speed `projectileSpeed` against a target moving at constant velocity.
+ * Falls back to direct aim when no positive real intercept exists.
+ */
+export function computeFireballIntercept(
+  origin,
+  targetPos,
+  targetVel,
+  projectileSpeed = FIREBALL.speed,
+  options = {},
+) {
+  const vx = targetVel && Number.isFinite(targetVel.x) ? targetVel.x : 0;
+  const vy = targetVel && Number.isFinite(targetVel.y) ? targetVel.y : 0;
+  const vz = targetVel && Number.isFinite(targetVel.z) ? targetVel.z : 0;
+  const speed = Math.max(1e-4, projectileSpeed);
+
+  let targetY = targetPos.y;
+  let rx = targetPos.x - origin.x;
+  let ry = targetY - origin.y;
+  let rz = targetPos.z - origin.z;
+
+  let t = solveQuadraticTime(rx, ry, rz, vx, vy, vz, speed);
+
+  if (
+    t !== null &&
+    t > 1e-6 &&
+    options.grounded &&
+    typeof options.getGroundY === 'function'
+  ) {
+    const bodyOffsetY = options.bodyOffsetY || 0;
+    const predX = targetPos.x + vx * t;
+    const predZ = targetPos.z + vz * t;
+    const groundY = options.getGroundY(predX, predZ);
+    if (Math.abs(groundY - (targetPos.y - bodyOffsetY)) <= 3) {
+      targetY = groundY + bodyOffsetY;
+      ry = targetY - origin.y;
+      const refinedT = solveQuadraticTime(rx, ry, rz, vx, vy, vz, speed);
+      if (refinedT !== null && refinedT > 1e-6) {
+        t = refinedT;
+      } else {
+        targetY = targetPos.y;
+        ry = targetY - origin.y;
+      }
+    }
+  }
+
+  if (t !== null && t > 1e-6) {
+    const ix = targetPos.x + vx * t;
+    const iy = targetY + vy * t;
+    const iz = targetPos.z + vz * t;
+    const dx = ix - origin.x;
+    const dy = iy - origin.y;
+    const dz = iz - origin.z;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    return {
+      vx: (dx / len) * speed,
+      vy: (dy / len) * speed,
+      vz: (dz / len) * speed,
+      interceptTime: t,
+      interceptPoint: { x: ix, y: iy, z: iz },
+      hasExactIntercept: true,
+    };
+  }
+
+  // Fallback: direct aim at current target position
+  const dist = Math.hypot(rx, ry, rz) || 1;
+  return {
+    vx: (rx / dist) * speed,
+    vy: (ry / dist) * speed,
+    vz: (rz / dist) * speed,
+    interceptTime: dist / speed,
+    interceptPoint: { x: targetPos.x, y: targetY, z: targetPos.z },
+    hasExactIntercept: false,
   };
 }

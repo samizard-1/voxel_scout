@@ -28,6 +28,8 @@ export const BLOCK_TYPES = {
   LEAVES: 10, // Solid tree canopy block
   ROCK: 11, // Solid boulder / mountain rock outcrop
   REED: 12, // Walk-through shoreline reeds
+  TOWER_STONE: 13, // Solid control tower masonry
+  TOWER_TRIM: 14, // Solid control tower trim & lookout rim
 };
 
 // Spawn anchor in world coordinates (chunk 0, 0)
@@ -196,6 +198,29 @@ export const COLORS = {
   bridgePost: 0x825834,
   reedBase: 0x4d8c32,
   reedTip: 0x74b843,
+
+  // Control tower structure, mage & staff
+  towerStone: 0x64748b,
+  towerStoneLight: 0x94a3b8,
+  towerTrim: 0xd97706,
+  towerParapet: 0x475569,
+  towerBeaconIdle: 0xf59e0b,
+  towerBeaconAlert: 0xff3b1f,
+  towerMageRobe: 0x7f1d1d,
+  towerMageTrim: 0xf59e0b,
+  towerMageHood: 0x450a0a,
+  towerMageSkin: 0x1e293b,
+  towerMageEyeIdle: 0x38bdf8,
+  towerMageEyeAlert: 0xff5722,
+  towerStaffWood: 0x5c3a21,
+  towerStaffGold: 0xfbbf24,
+  towerConeIdle: 0x38bdf8,
+  towerConeAlert: 0xff4500,
+
+  // Fireball projectile
+  fireballCore: 0xfff7b2,
+  fireballOuter: 0xff6b1a,
+  fireballGlow: 0xff2e00,
 };
 
 export const PLAYER = {
@@ -259,4 +284,28 @@ export const NPC = {
   alertHoldDuration: 3.5,
   eyeHeight: 1.45,
   catchDistance: 1.05,
+};
+
+export const TOWER = {
+  shaftHeight: 5, // Rises 5 blocks above base plinth top; standing surface is platformY + 1
+  visionRange: 26.0,
+  sneakRangeMultiplier: 0.72,
+  fovDegrees: 110,
+  fovHalfRad: ((110 * Math.PI) / 180) * 0.5,
+  scanSpeed: 0.55, // rad/s
+  mageEyeHeight: 1.75,
+  staffTipHeight: 2.25,
+  staffForwardOffset: 0.68,
+  chargeDuration: 0.55,
+  fireCooldown: 2.1,
+  alertHoldDuration: 1.8,
+  warningLingerDuration: 0.65,
+};
+
+export const FIREBALL = {
+  speed: 12.0, // Slow enough to visibly dodge, faster than walkSpeed (8.6) & waterRunSpeed (9.8) so linear lead hits constant-velocity runners
+  hitRadius: 0.4,
+  damage: 1,
+  maxLifetime: 6.5,
+  trailInterval: 0.055,
 };

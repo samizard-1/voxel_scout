@@ -122,6 +122,10 @@ function getCoverColor(block) {
       return block.highlight ? palette.leavesHighlight : palette.leaves || palette.hedge;
     case BLOCK_TYPES.ROCK:
       return palette.rock || COLORS.cliffStone;
+    case BLOCK_TYPES.TOWER_STONE:
+      return block.isAccent ? COLORS.towerStoneLight : COLORS.towerStone;
+    case BLOCK_TYPES.TOWER_TRIM:
+      return COLORS.towerTrim;
     default:
       return palette.wall;
   }

@@ -351,6 +351,70 @@
       font-size: 15px;
       padding: 10px 22px;
     }
+
+    .tower-warning {
+      position: fixed;
+      top: 78px;
+      left: 50%;
+      transform: translateX(-50%);
+      pointer-events: none;
+      background: rgba(127, 29, 29, 0.92);
+      border: 2px solid #f59e0b;
+      border-radius: 12px;
+      padding: 10px 20px;
+      color: #ffffff;
+      box-shadow: 0 8px 24px rgba(127, 29, 29, 0.45), 0 0 18px rgba(245, 158, 11, 0.4);
+      backdrop-filter: blur(6px);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      z-index: 15;
+      animation: towerPulse 0.85s ease-in-out infinite alternate;
+    }
+
+    .tower-warning.hidden {
+      display: none;
+    }
+
+    .tower-warning-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: #f59e0b;
+      color: #450a0a;
+      font-weight: 900;
+      font-size: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .tower-warning-title {
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      color: #fef3c7;
+      line-height: 1.2;
+    }
+
+    .tower-warning-sub {
+      font-size: 11px;
+      font-weight: 600;
+      color: #fde68a;
+      margin-top: 2px;
+    }
+
+    @keyframes towerPulse {
+      from {
+        border-color: #f59e0b;
+        box-shadow: 0 8px 22px rgba(127, 29, 29, 0.42), 0 0 12px rgba(245, 158, 11, 0.35);
+      }
+      to {
+        border-color: #ff4500;
+        box-shadow: 0 8px 26px rgba(185, 28, 28, 0.6), 0 0 24px rgba(255, 69, 0, 0.65);
+      }
+    }
   </style>
 </head>
 <body>
@@ -390,6 +454,14 @@
         </div>
 
         <button id="btn-restart" class="btn-restart" type="button">Restart</button>
+      </div>
+    </div>
+
+    <div id="hud-tower-warning" class="tower-warning hidden" role="alert">
+      <div class="tower-warning-icon">!</div>
+      <div>
+        <div class="tower-warning-title">SPOTTED BY CONTROL TOWER!</div>
+        <div class="tower-warning-sub">Incoming fireballs &mdash; change direction or take cover</div>
       </div>
     </div>
 

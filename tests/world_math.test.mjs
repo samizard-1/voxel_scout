@@ -5,13 +5,18 @@ import {
   BLOCK_TYPES,
   CHUNK_SIZE,
   DEFAULT_SEED,
+  FIREBALL,
   NPC,
   PLAYER,
+  SPAWN,
   TERRAIN,
+  TOWER,
 } from '../src/config.js';
 import {
   checkNpcDetection,
+  checkTowerDetection,
   clearChunkDataCache,
+  computeFireballIntercept,
   generateChunkData,
   getBiomeAt,
   getBlockAt,
@@ -63,6 +68,7 @@ test('chunk generation is strictly deterministic across cache resets', () => {
   assert.deepEqual(chunkA.coverBlocks, chunkB.coverBlocks);
   assert.deepEqual(chunkA.collectibles, chunkB.collectibles);
   assert.deepEqual(chunkA.npcs, chunkB.npcs);
+  assert.deepEqual(chunkA.towers, chunkB.towers);
 
   // Different chunks should not be identical
   const chunkOther = generateChunkData(2, -1, DEFAULT_SEED);
@@ -315,4 +321,218 @@ test('smoke bombs occlude NPC detection cleanly', () => {
   // Player moves faster than NPCs both running and sneaking
   assert.ok(PLAYER.walkSpeed > NPC.chaseSpeed, 'ninja walkSpeed should exceed NPC chaseSpeed');
   assert.ok(PLAYER.sneakSpeed > NPC.patrolSpeed, 'ninja sneakSpeed should exceed NPC patrolSpeed');
+});
+
+test('control towers generate deterministically on dry solid ground with clear mage perch', () => {
+  const chunk11 = generateChunkData(1, 1, DEFAULT_SEED);
+  assert.equal(chunk11.towers.length, 1, 'chunk (1,1) should contain a guaranteed control tower');
+
+  const spawnTower = chunk11.towers[0];
+  const distFromSpawn = Math.hypot(spawnTower.x - SPAWN.x, spawnTower.z - SPAWN.z);
+  assert.ok(
+    distFromSpawn > TOWER.visionRange,
+    `spawn tower should be outside visionRange (${TOWER.visionRange}m) at spawn, got ${distFromSpawn.toFixed(2)}m`,
+  );
+
+  let totalTowers = 0;
+  for (let cz = -3; cz <= 3; cz++) {
+    for (let cx = -3; cx <= 3; cx++) {
+      const chunk = generateChunkData(cx, cz, DEFAULT_SEED);
+      for (const block of chunk.coverBlocks) {
+        if (block.type === BLOCK_TYPES.TOWER_STONE || block.type === BLOCK_TYPES.TOWER_TRIM) {
+          assert.equal(getBlockAt(block.x, block.y, block.z, DEFAULT_SEED), block.type);
+          assert.equal(isBlockSolidAt(block.x, block.y, block.z, DEFAULT_SEED), true);
+        }
+      }
+
+      for (const t of chunk.towers) {
+        totalTowers++;
+        const bx = Math.floor(t.x);
+        const by = Math.floor(t.y);
+        const bz = Math.floor(t.z);
+
+        assert.equal(
+          getTerrainInfo(bx, bz, DEFAULT_SEED).isWater,
+          false,
+          `tower ${t.id} must stand on dry land`,
+        );
+        assert.equal(
+          isBlockSolidAt(bx, by, bz, DEFAULT_SEED),
+          false,
+          `tower mage perch (${bx}, ${by}, ${bz}) must be open air`,
+        );
+        assert.equal(
+          isBlockSolidAt(bx, by - 1, bz, DEFAULT_SEED),
+          true,
+          `tower platform beneath mage (${bx}, ${by - 1}, ${bz}) must be solid`,
+        );
+        assert.equal(getBlockAt(bx, by - 1, bz, DEFAULT_SEED), BLOCK_TYPES.TOWER_STONE);
+      }
+    }
+  }
+
+  assert.ok(totalTowers >= 3, `expected multiple control towers across 7x7 region, got ${totalTowers}`);
+});
+
+test('checkTowerDetection enforces range, sneak reduction, FOV, ignoreFov, smoke, and occlusion', () => {
+  const noWalls = () => false;
+  const towerEye = { x: 0.5, y: 12.5, z: 0.5 };
+  const forward = { x: 0, z: 1 };
+
+  // Directly ahead within standing range -> seen
+  assert.equal(
+    checkTowerDetection(towerEye, forward, { x: 0.5, y: 2.5, z: 22.5 }, false, noWalls).visible,
+    true,
+  );
+
+  // Outside standing range -> not seen
+  const beyondRange = checkTowerDetection(
+    towerEye,
+    forward,
+    { x: 0.5, y: 2.5, z: 0.5 + TOWER.visionRange + 2 },
+    false,
+    noWalls,
+  );
+  assert.equal(beyondRange.visible, false);
+  assert.equal(beyondRange.reason, 'range');
+
+  // Within standing range but outside reduced sneak range -> not seen
+  const sneakDist = TOWER.visionRange * ((1 + TOWER.sneakRangeMultiplier) * 0.5);
+  const sneakCheck = checkTowerDetection(
+    towerEye,
+    forward,
+    { x: 0.5, y: 1.9, z: 0.5 + sneakDist },
+    true,
+    noWalls,
+  );
+  assert.equal(sneakCheck.visible, false);
+  assert.equal(sneakCheck.reason, 'range');
+
+  // Outside FOV (directly behind tower) -> missed normally, seen when ignoreFov is true
+  const behindPos = { x: 0.5, y: 2.5, z: -12.5 };
+  const fovMiss = checkTowerDetection(towerEye, forward, behindPos, false, noWalls);
+  assert.equal(fovMiss.visible, false);
+  assert.equal(fovMiss.reason, 'fov');
+
+  const ignoreFovHit = checkTowerDetection(towerEye, forward, behindPos, false, noWalls, {
+    ignoreFov: true,
+  });
+  assert.equal(ignoreFovHit.visible, true);
+  assert.equal(ignoreFovHit.reason, 'seen');
+
+  // Smoke cloud blocks line of sight
+  const smokeClouds = [{ x: 0.5, y: 7.5, z: 10.5, radius: 2.5 }];
+  const smokeCheck = checkTowerDetection(
+    towerEye,
+    forward,
+    { x: 0.5, y: 2.5, z: 20.5 },
+    false,
+    noWalls,
+    { smokeClouds },
+  );
+  assert.equal(smokeCheck.visible, false);
+  assert.equal(smokeCheck.reason, 'smoke');
+
+  // Solid wall occludes line of sight
+  const ceiling = (x, y, z) => x === 0 && y === 7 && z === 10;
+  const occludedCheck = checkTowerDetection(
+    towerEye,
+    forward,
+    { x: 0.5, y: 2.5, z: 20.5 },
+    false,
+    ceiling,
+  );
+  assert.equal(occludedCheck.visible, false);
+  assert.equal(occludedCheck.reason, 'occluded');
+});
+
+test('computeFireballIntercept hits stationary and constant-velocity players and is dodgeable', () => {
+  const origin = { x: 22.5, y: 13.25, z: 22.5 };
+  const target = { x: 10.5, y: 7.9, z: 12.5 };
+
+  // 1. Stationary player
+  const still = computeFireballIntercept(origin, target, { x: 0, y: 0, z: 0 }, FIREBALL.speed);
+  assert.equal(still.hasExactIntercept, true);
+  const stillDist = Math.hypot(
+    target.x - origin.x,
+    target.y - origin.y,
+    target.z - origin.z,
+  );
+  assert.ok(Math.abs(still.interceptTime - stillDist / FIREBALL.speed) < 0.001);
+  assert.ok(
+    Math.hypot(
+      origin.x + still.vx * still.interceptTime - target.x,
+      origin.y + still.vy * still.interceptTime - target.y,
+      origin.z + still.vz * still.interceptTime - target.z,
+    ) < 0.01,
+  );
+
+  // 2. Constant-velocity player running perpendicular at PLAYER.walkSpeed
+  const perpVel = { x: PLAYER.walkSpeed, y: 0, z: 0 };
+  const perp = computeFireballIntercept(origin, target, perpVel, FIREBALL.speed);
+  assert.equal(perp.hasExactIntercept, true);
+  assert.ok(Math.abs(Math.hypot(perp.vx, perp.vy, perp.vz) - FIREBALL.speed) < 0.001);
+  const tp = perp.interceptTime;
+  const perpMiss = Math.hypot(
+    origin.x + perp.vx * tp - (target.x + perpVel.x * tp),
+    origin.y + perp.vy * tp - (target.y + perpVel.y * tp),
+    origin.z + perp.vz * tp - (target.z + perpVel.z * tp),
+  );
+  assert.ok(perpMiss < 0.01, `expected perpendicular intercept error < 0.01, got ${perpMiss}`);
+
+  // 3. Constant-velocity player running straight away at PLAYER.walkSpeed
+  const rdx = target.x - origin.x;
+  const rdz = target.z - origin.z;
+  const rlen = Math.hypot(rdx, rdz);
+  const awayVel = { x: (rdx / rlen) * PLAYER.walkSpeed, y: 0, z: (rdz / rlen) * PLAYER.walkSpeed };
+  const away = computeFireballIntercept(origin, target, awayVel, FIREBALL.speed);
+  assert.equal(away.hasExactIntercept, true);
+  const ta = away.interceptTime;
+  const awayMiss = Math.hypot(
+    origin.x + away.vx * ta - (target.x + awayVel.x * ta),
+    origin.y + away.vy * ta - (target.y + awayVel.y * ta),
+    origin.z + away.vz * ta - (target.z + awayVel.z * ta),
+  );
+  assert.ok(awayMiss < 0.01, `expected retreating intercept error < 0.01, got ${awayMiss}`);
+
+  // 4. Constant-velocity player sneaking diagonally
+  const diagVel = { x: PLAYER.sneakSpeed * Math.SQRT1_2, y: 0, z: -PLAYER.sneakSpeed * Math.SQRT1_2 };
+  const diag = computeFireballIntercept(origin, target, diagVel, FIREBALL.speed);
+  assert.equal(diag.hasExactIntercept, true);
+  const td = diag.interceptTime;
+  const diagMiss = Math.hypot(
+    origin.x + diag.vx * td - (target.x + diagVel.x * td),
+    origin.y + diag.vy * td - (target.y + diagVel.y * td),
+    origin.z + diag.vz * td - (target.z + diagVel.z * td),
+  );
+  assert.ok(diagMiss < 0.01, `expected diagonal sneak intercept error < 0.01, got ${diagMiss}`);
+
+  // 5. Dodging player stops/changes direction at 0.4 * t -> cleanly dodges fireball
+  const tSplit = tp * 0.4;
+  const dodgerPos = {
+    x: target.x + perpVel.x * tSplit,
+    y: target.y,
+    z: target.z + perpVel.z * tSplit,
+  };
+  const fbPosAtArrival = {
+    x: origin.x + perp.vx * tp,
+    y: origin.y + perp.vy * tp,
+    z: origin.z + perp.vz * tp,
+  };
+  const dodgeSep = Math.hypot(
+    fbPosAtArrival.x - dodgerPos.x,
+    fbPosAtArrival.y - dodgerPos.y,
+    fbPosAtArrival.z - dodgerPos.z,
+  );
+  assert.ok(
+    dodgeSep > FIREBALL.hitRadius + PLAYER.halfWidth,
+    `expected stopping player to dodge cleanly (sep=${dodgeSep.toFixed(2)})`,
+  );
+
+  // 6. Uncatchable target retreating faster than fireball speed -> finite direct aim fallback
+  const fastAway = { x: (rdx / rlen) * (FIREBALL.speed + 8), y: 0, z: (rdz / rlen) * (FIREBALL.speed + 8) };
+  const fallback = computeFireballIntercept(origin, target, fastAway, FIREBALL.speed);
+  assert.equal(fallback.hasExactIntercept, false);
+  assert.ok(Number.isFinite(fallback.vx) && Number.isFinite(fallback.vy) && Number.isFinite(fallback.vz));
+  assert.ok(Math.abs(Math.hypot(fallback.vx, fallback.vy, fallback.vz) - FIREBALL.speed) < 0.001);
 });

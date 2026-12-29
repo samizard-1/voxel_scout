@@ -128,6 +128,21 @@ class SoundFX {
     setTimeout(() => this._tone(880, 1040, 0.18, 'sawtooth', 0.075), 110);
   }
 
+  playTowerSpotted() {
+    this._tone(520, 440, 0.22, 'sawtooth', 0.09);
+    setTimeout(() => this._tone(780, 660, 0.28, 'triangle', 0.095), 90);
+  }
+
+  playFireballCast() {
+    this._tone(320, 110, 0.2, 'sawtooth', 0.075);
+    this._noise(0.22, 950, 'bandpass', 0.08);
+  }
+
+  playFireballImpact() {
+    this._tone(160, 52, 0.22, 'triangle', 0.11);
+    this._noise(0.2, 620, 'lowpass', 0.1);
+  }
+
   playDamage() {
     this._tone(180, 75, 0.22, 'sawtooth', 0.11);
   }
@@ -225,6 +240,7 @@ const elAbSmoke = document.getElementById('ab-smoke');
 const elAbSmokeText = document.getElementById('ab-smoke-text');
 const elAbWaterRun = document.getElementById('ab-waterrun');
 const elAbWaterRunText = document.getElementById('ab-waterrun-text');
+const elTowerWarning = document.getElementById('hud-tower-warning');
 const elRestartBtn = document.getElementById('btn-restart');
 const elGameOverOverlay = document.getElementById('gameover-overlay');
 const elGameOverScore = document.getElementById('gameover-score');
@@ -346,6 +362,10 @@ function updateHud() {
     elStealthLabel.textContent = 'CLEAR';
     elStealthCard.classList.add('state-patrol');
   }
+
+  if (elTowerWarning) {
+    elTowerWarning.classList.toggle('hidden', !entities.towerAlertActive);
+  }
 }
 
 // --- Read-Only Debug Hook ---
@@ -353,6 +373,9 @@ const gameDebug = {};
 Object.defineProperties(gameDebug, {
   loadedChunks: { get: () => world.getLoadedChunkCount(), enumerable: true },
   npcCount: { get: () => entities.getNpcCount(), enumerable: true },
+  towerCount: { get: () => entities.getTowerCount(), enumerable: true },
+  towerAlert: { get: () => entities.towerAlertActive, enumerable: true },
+  activeFireballs: { get: () => entities.getActiveFireballCount(), enumerable: true },
   noEnemies: { get: () => noEnemies, enumerable: true },
   collectibleCount: { get: () => entities.getCollectibleCount(), enumerable: true },
   playerPosition: {

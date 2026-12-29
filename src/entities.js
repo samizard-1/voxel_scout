@@ -1,8 +1,12 @@
-// Floating gold collectibles and patrolling stealth NPCs.
+// Floating gold collectibles, patrolling stealth NPCs, control tower mages, and fireballs.
 
 import * as THREE from 'three';
-import { COLORS, NPC } from './config.js';
-import { checkNpcDetection } from './world_math.js';
+import { COLORS, FIREBALL, NPC, PLAYER, TOWER } from './config.js';
+import {
+  checkNpcDetection,
+  checkTowerDetection,
+  computeFireballIntercept,
+} from './world_math.js';
 
 function disposeGroup(group) {
   group.traverse((obj) => {
@@ -26,16 +30,33 @@ export class EntityManager {
 
     this.chunkBuckets = new Map();
     this.collectedIds = new Set();
+    this.fireballs = [];
+    this.vfx = [];
 
     this.elapsed = 0;
     this.stealthState = 'PATROL';
     this.stealthMeter = 0;
+
+    this.towerAlertActive = false;
+    this.towerWarningTimer = 0;
+    this.towerSpottedByCount = 0;
+    this._wasTowerAlert = false;
   }
 
   getNpcCount() {
     let count = 0;
     for (const bucket of this.chunkBuckets.values()) count += bucket.npcs.length;
     return count;
+  }
+
+  getTowerCount() {
+    let count = 0;
+    for (const bucket of this.chunkBuckets.values()) count += bucket.towers.length;
+    return count;
+  }
+
+  getActiveFireballCount() {
+    return this.fireballs.length;
   }
 
   getCollectibleCount() {
@@ -54,6 +75,7 @@ export class EntityManager {
     const bucket = {
       collectibles: [],
       npcs: [],
+      towers: [],
     };
 
     for (const colDef of chunkData.collectibles) {
@@ -64,6 +86,11 @@ export class EntityManager {
     if (!this.noEnemies) {
       for (const npcDef of chunkData.npcs) {
         bucket.npcs.push(this._createNpc(npcDef));
+      }
+      if (chunkData.towers) {
+        for (const towerDef of chunkData.towers) {
+          bucket.towers.push(this._createTowerEnemy(towerDef));
+        }
       }
     }
 
@@ -84,6 +111,10 @@ export class EntityManager {
       this.scene.remove(n.group);
       disposeGroup(n.group);
     }
+    for (const t of bucket.towers) {
+      this.scene.remove(t.group);
+      disposeGroup(t.group);
+    }
 
     this.chunkBuckets.delete(chunkKey);
   }
@@ -93,6 +124,23 @@ export class EntityManager {
     this.elapsed = 0;
     this.stealthState = 'PATROL';
     this.stealthMeter = 0;
+    this.towerAlertActive = false;
+    this.towerWarningTimer = 0;
+    this.towerSpottedByCount = 0;
+    this._wasTowerAlert = false;
+
+    for (const fb of this.fireballs) {
+      this.scene.remove(fb.group);
+      disposeGroup(fb.group);
+    }
+    this.fireballs = [];
+
+    for (const p of this.vfx) {
+      this.scene.remove(p.mesh);
+      if (p.mesh.geometry) p.mesh.geometry.dispose();
+      if (p.mesh.material) p.mesh.material.dispose();
+    }
+    this.vfx = [];
 
     // Rebuild all currently loaded chunk entities cleanly
     const loadedEntries = Array.from(worldRef.chunks.entries());
@@ -213,11 +261,317 @@ export class EntityManager {
     return npc;
   }
 
+  _createTowerEnemy(def) {
+    const group = new THREE.Group();
+    group.position.set(def.x, def.y, def.z);
+
+    // 4 decorative corner parapet merlons with glowing beacon crystals
+    const parapetMat = new THREE.MeshLambertMaterial({ color: COLORS.towerParapet });
+    const beaconMat = new THREE.MeshBasicMaterial({ color: COLORS.towerBeaconIdle });
+    const merlonGeo = new THREE.BoxGeometry(0.34, 0.42, 0.34);
+    const beaconGeo = new THREE.BoxGeometry(0.22, 0.22, 0.22);
+
+    for (const [ox, oz] of [
+      [-1.32, -1.32],
+      [1.32, -1.32],
+      [-1.32, 1.32],
+      [1.32, 1.32],
+    ]) {
+      const merlon = new THREE.Mesh(merlonGeo, parapetMat);
+      merlon.position.set(ox, 0.21, oz);
+      merlon.castShadow = true;
+      merlon.receiveShadow = true;
+      group.add(merlon);
+
+      const beacon = new THREE.Mesh(beaconGeo, beaconMat);
+      beacon.position.set(ox, 0.54, oz);
+      group.add(beacon);
+    }
+
+    // Rotating mage pivot (+Z is forward)
+    const magePivot = new THREE.Group();
+    magePivot.rotation.y = def.initialYaw;
+    group.add(magePivot);
+
+    const robeMat = new THREE.MeshLambertMaterial({ color: COLORS.towerMageRobe });
+    const trimMat = new THREE.MeshLambertMaterial({ color: COLORS.towerMageTrim });
+    const hoodMat = new THREE.MeshLambertMaterial({ color: COLORS.towerMageHood });
+    const skinMat = new THREE.MeshLambertMaterial({ color: COLORS.towerMageSkin });
+    const eyeMat = new THREE.MeshBasicMaterial({ color: COLORS.towerMageEyeIdle });
+    const staffWoodMat = new THREE.MeshLambertMaterial({ color: COLORS.towerStaffWood });
+    const staffGoldMat = new THREE.MeshLambertMaterial({ color: COLORS.towerStaffGold });
+
+    // Lower robe skirt
+    const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.72, 0.52), robeMat);
+    skirt.position.set(0, 0.36, 0);
+    skirt.castShadow = true;
+    skirt.receiveShadow = true;
+    magePivot.add(skirt);
+
+    const hemTrim = new THREE.Mesh(new THREE.BoxGeometry(0.71, 0.1, 0.55), trimMat);
+    hemTrim.position.set(0, 0.08, 0);
+    magePivot.add(hemTrim);
+
+    // Upper torso & shoulder mantle
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.64, 0.38), robeMat);
+    torso.position.set(0, 1.04, 0);
+    torso.castShadow = true;
+    magePivot.add(torso);
+
+    const mantle = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.18, 0.48), hoodMat);
+    mantle.position.set(0, 1.32, 0);
+    mantle.castShadow = true;
+    magePivot.add(mantle);
+
+    const sash = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.58, 0.4), trimMat);
+    sash.position.set(0, 0.96, 0);
+    magePivot.add(sash);
+
+    // Hooded head & tall blocky mage crown
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.42), skinMat);
+    head.position.set(0, 1.62, 0);
+    head.castShadow = true;
+    magePivot.add(head);
+
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.48, 0.5), hoodMat);
+    hood.position.set(0, 1.66, -0.04);
+    hood.castShadow = true;
+    magePivot.add(hood);
+
+    const crownBand = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.1, 0.52), trimMat);
+    crownBand.position.set(0, 1.88, -0.02);
+    magePivot.add(crownBand);
+
+    const spireMid = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.24, 0.34), hoodMat);
+    spireMid.position.set(0, 2.04, -0.04);
+    spireMid.castShadow = true;
+    magePivot.add(spireMid);
+
+    const spireTip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.22, 0.18), trimMat);
+    spireTip.position.set(0, 2.25, -0.04);
+    magePivot.add(spireTip);
+
+    // Forward-facing glowing visor eyes (+Z)
+    const eyes = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.1, 0.08), eyeMat);
+    eyes.position.set(0, 1.64, 0.21);
+    magePivot.add(eyes);
+
+    // Left arm
+    const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.56, 0.22), robeMat);
+    leftArm.position.set(-0.42, 1.04, 0.04);
+    leftArm.castShadow = true;
+    magePivot.add(leftArm);
+
+    // Right arm holding tall blocky Fire Staff
+    const rightArmPivot = new THREE.Group();
+    rightArmPivot.position.set(0.42, 1.24, 0.02);
+    magePivot.add(rightArmPivot);
+
+    const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.56, 0.22), robeMat);
+    rightArm.position.set(0, -0.22, 0.14);
+    rightArm.rotation.x = -0.35;
+    rightArm.castShadow = true;
+    rightArmPivot.add(rightArm);
+
+    const staffGroup = new THREE.Group();
+    staffGroup.position.set(0.06, -0.06, 0.42);
+    rightArmPivot.add(staffGroup);
+
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.09, 2.05, 0.09), staffWoodMat);
+    shaft.position.set(0, 0.12, 0);
+    shaft.castShadow = true;
+    staffGroup.add(shaft);
+
+    const lowerRing = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.09, 0.15), staffGoldMat);
+    lowerRing.position.set(0, 0.85, 0);
+    staffGroup.add(lowerRing);
+
+    const headCradle = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.22), staffGoldMat);
+    headCradle.position.set(0, 1.12, 0);
+    staffGroup.add(headCradle);
+
+    const orbMat = new THREE.MeshBasicMaterial({ color: COLORS.fireballCore });
+    const orbMesh = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.26, 0.26), orbMat);
+    orbMesh.position.set(0, 1.32, 0);
+    staffGroup.add(orbMesh);
+
+    const orbGlowMat = new THREE.MeshBasicMaterial({
+      color: COLORS.fireballOuter,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+    });
+    const orbGlowMesh = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), orbGlowMat);
+    orbGlowMesh.position.set(0, 1.32, 0);
+    staffGroup.add(orbGlowMesh);
+
+    // Overhead spinning alert diamond
+    const alertBadgeMat = new THREE.MeshBasicMaterial({ color: COLORS.towerConeAlert });
+    const alertBadge = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), alertBadgeMat);
+    alertBadge.position.set(0, 2.65, 0);
+    alertBadge.visible = false;
+    magePivot.add(alertBadge);
+
+    // Translucent downward-pitched vision cone opening along +Z
+    const coneLen = 11.5;
+    const coneRadius = 6.2;
+    const coneGeo = new THREE.ConeGeometry(coneRadius, coneLen, 18, 1, true);
+    coneGeo.translate(0, -coneLen * 0.5, 0);
+    coneGeo.rotateX(-Math.PI * 0.5);
+
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: COLORS.towerConeIdle,
+      transparent: true,
+      opacity: 0.13,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const conePivot = new THREE.Group();
+    conePivot.position.set(0, TOWER.mageEyeHeight, 0.12);
+    conePivot.rotation.x = 0.24;
+    const coneMesh = new THREE.Mesh(coneGeo, coneMat);
+    conePivot.add(coneMesh);
+    magePivot.add(conePivot);
+
+    this.scene.add(group);
+
+    return {
+      ...def,
+      group,
+      magePivot,
+      rightArmPivot,
+      orbMesh,
+      orbMat,
+      orbGlowMesh,
+      orbGlowMat,
+      eyeMat,
+      beaconMat,
+      coneMat,
+      alertBadge,
+      alertBadgeMat,
+      yaw: def.initialYaw,
+      state: 'SCANNING',
+      seesPlayer: false,
+      alertTimer: 0,
+      lastSeen: null,
+      isCharging: false,
+      chargeTimer: 0,
+      fireCooldownTimer: 0.25,
+    };
+  }
+
+  _spawnFireball(tower, player) {
+    const origin = {
+      x: tower.x + Math.sin(tower.yaw) * TOWER.staffForwardOffset,
+      y: tower.y + TOWER.staffTipHeight,
+      z: tower.z + Math.cos(tower.yaw) * TOWER.staffForwardOffset,
+    };
+    const bodyOffsetY = player.height * 0.52;
+    const targetPos = {
+      x: player.x,
+      y: player.y + bodyOffsetY,
+      z: player.z,
+    };
+    const freezeVel = player.isClimbing || player.isMantling || player.isDashing;
+    const targetVel = freezeVel
+      ? { x: 0, y: 0, z: 0 }
+      : { x: player.vx, y: 0, z: player.vz };
+
+    const intercept = computeFireballIntercept(
+      origin,
+      targetPos,
+      targetVel,
+      FIREBALL.speed,
+      {
+        grounded: player.grounded,
+        bodyOffsetY,
+        getGroundY: (wx, wz) => this.world.getGroundY(wx, wz),
+      },
+    );
+
+    const group = new THREE.Group();
+    group.position.set(origin.x, origin.y, origin.z);
+
+    const core = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.32, 0.32),
+      new THREE.MeshBasicMaterial({ color: COLORS.fireballCore }),
+    );
+    const outer = new THREE.Mesh(
+      new THREE.BoxGeometry(0.52, 0.52, 0.52),
+      new THREE.MeshBasicMaterial({
+        color: COLORS.fireballOuter,
+        transparent: true,
+        opacity: 0.85,
+      }),
+    );
+    const glow = new THREE.Mesh(
+      new THREE.BoxGeometry(0.68, 0.68, 0.68),
+      new THREE.MeshBasicMaterial({
+        color: COLORS.fireballGlow,
+        transparent: true,
+        opacity: 0.32,
+        depthWrite: false,
+      }),
+    );
+    group.add(core, outer, glow);
+    this.scene.add(group);
+
+    this.fireballs.push({
+      group,
+      core,
+      outer,
+      glow,
+      x: origin.x,
+      y: origin.y,
+      z: origin.z,
+      vx: intercept.vx,
+      vy: intercept.vy,
+      vz: intercept.vz,
+      age: 0,
+      trailTimer: 0,
+    });
+
+    if (this.sfx && this.sfx.playFireballCast) {
+      this.sfx.playFireballCast();
+    }
+  }
+
+  _spawnFireVfx(x, y, z, count, isImpact = false) {
+    for (let i = 0; i < count; i++) {
+      const size = isImpact ? 0.14 + Math.random() * 0.16 : 0.12 + Math.random() * 0.1;
+      const color = i % 2 === 0 ? COLORS.fireballOuter : COLORS.fireballCore;
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: isImpact ? 0.95 : 0.78,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), mat);
+      mesh.position.set(x, y, z);
+      this.scene.add(mesh);
+
+      const speed = isImpact ? 3.2 + Math.random() * 4.0 : 0.8 + Math.random() * 1.1;
+      const angle = Math.random() * Math.PI * 2;
+      const elev = isImpact ? (Math.random() - 0.25) * 4.5 : Math.random() * 1.1;
+      this.vfx.push({
+        mesh,
+        mat,
+        vx: Math.cos(angle) * speed * (isImpact ? 1 : 0.35),
+        vy: elev,
+        vz: Math.sin(angle) * speed * (isImpact ? 1 : 0.35),
+        age: 0,
+        maxAge: isImpact ? 0.38 + Math.random() * 0.18 : 0.3,
+        baseOpacity: mat.opacity,
+      });
+    }
+  }
+
   update(dt, player, onCollect, paused = false) {
     this.elapsed += dt;
 
     let maxSuspicion = 0;
     let highestState = 'PATROL';
+    let spottingTowers = 0;
     const isSolid = (bx, by, bz) => this.world.isSolid(bx, by, bz);
 
     const playerEyePos = {
@@ -268,10 +622,225 @@ export class EntityManager {
           maxSuspicion = Math.max(maxSuspicion, npc.suspicion);
         }
       }
+
+      // 3. Update Control Tower Mage Enemies
+      for (const tower of bucket.towers) {
+        this._updateTower(tower, dt, player, playerEyePos, smokeClouds, isSolid, paused);
+        if (tower.seesPlayer) {
+          spottingTowers++;
+        }
+      }
     }
+
+    // 4. Update tower warning state & audio cue
+    this.towerSpottedByCount = spottingTowers;
+    if (!paused) {
+      if (spottingTowers > 0) {
+        this.towerWarningTimer = TOWER.warningLingerDuration;
+      } else {
+        this.towerWarningTimer = Math.max(0, this.towerWarningTimer - dt);
+      }
+    } else if (spottingTowers === 0) {
+      this.towerWarningTimer = 0;
+    }
+
+    this.towerAlertActive = this.towerWarningTimer > 0;
+    if (this.towerAlertActive && !this._wasTowerAlert && !paused) {
+      if (this.sfx && this.sfx.playTowerSpotted) {
+        this.sfx.playTowerSpotted();
+      }
+    }
+    this._wasTowerAlert = this.towerAlertActive;
+
+    if (this.towerAlertActive) {
+      highestState = 'ALERT';
+      maxSuspicion = 1;
+    }
+
+    // 5. Update active fireballs and VFX
+    this._updateFireballs(dt, player, paused);
+    this._updateVfx(dt);
 
     this.stealthState = highestState;
     this.stealthMeter = maxSuspicion;
+  }
+
+  _updateTower(tower, dt, player, playerEyePos, smokeClouds, isSolid, paused) {
+    const towerEye = { x: tower.x, y: tower.y + TOWER.mageEyeHeight, z: tower.z };
+    const towerForward = { x: Math.sin(tower.yaw), z: Math.cos(tower.yaw) };
+
+    const detection = paused
+      ? { visible: false }
+      : checkTowerDetection(towerEye, towerForward, playerEyePos, player.isSneaking, isSolid, {
+          smokeClouds,
+          ignoreFov: tower.state === 'ALERT',
+        });
+
+    if (detection.visible) {
+      tower.seesPlayer = true;
+      tower.state = 'ALERT';
+      tower.alertTimer = TOWER.alertHoldDuration;
+      tower.lastSeen = { x: player.x, y: player.y, z: player.z };
+
+      const desiredYaw = Math.atan2(player.x - tower.x, player.z - tower.z);
+      tower.yaw = lerpAngle(tower.yaw, desiredYaw, Math.min(1, dt * 11));
+
+      if (tower.isCharging) {
+        tower.chargeTimer += dt;
+        if (tower.chargeTimer >= TOWER.chargeDuration) {
+          tower.isCharging = false;
+          tower.chargeTimer = 0;
+          tower.fireCooldownTimer = TOWER.fireCooldown;
+          this._spawnFireball(tower, player);
+        }
+      } else {
+        tower.fireCooldownTimer = Math.max(0, tower.fireCooldownTimer - dt);
+        if (tower.fireCooldownTimer <= 0) {
+          tower.isCharging = true;
+          tower.chargeTimer = 0;
+        }
+      }
+    } else {
+      tower.seesPlayer = false;
+      tower.isCharging = false;
+      tower.chargeTimer = 0;
+
+      if (!paused) {
+        if (tower.state === 'ALERT') {
+          tower.alertTimer -= dt;
+          if (tower.lastSeen) {
+            const desiredYaw = Math.atan2(tower.lastSeen.x - tower.x, tower.lastSeen.z - tower.z);
+            tower.yaw = lerpAngle(tower.yaw, desiredYaw, Math.min(1, dt * 5));
+          }
+          if (tower.alertTimer <= 0) {
+            tower.state = 'SCANNING';
+            tower.lastSeen = null;
+          }
+        } else {
+          tower.yaw += tower.scanDir * TOWER.scanSpeed * dt;
+          tower.fireCooldownTimer = Math.min(0.35, Math.max(0, tower.fireCooldownTimer - dt));
+        }
+      }
+    }
+
+    // Visual animations & telegraphing
+    tower.magePivot.rotation.y = tower.yaw;
+
+    const chargeT = tower.isCharging
+      ? Math.min(1, tower.chargeTimer / TOWER.chargeDuration)
+      : 0;
+    const armTarget = tower.isCharging ? -0.75 - chargeT * 0.45 : tower.state === 'ALERT' ? -0.35 : 0;
+    tower.rightArmPivot.rotation.x += (armTarget - tower.rightArmPivot.rotation.x) * Math.min(1, dt * 10);
+
+    const pulse = 1 + Math.sin(this.elapsed * (tower.isCharging ? 22 : 4) + tower.x) * 0.14;
+    const orbScale = tower.isCharging ? 1.15 + chargeT * 0.95 : tower.state === 'ALERT' ? 1.15 : 0.92;
+    tower.orbMesh.scale.setScalar(orbScale * pulse);
+    tower.orbGlowMesh.scale.setScalar(orbScale * pulse * (tower.isCharging ? 1.35 : 1.0));
+    tower.orbMesh.rotation.y += dt * (tower.isCharging ? 8 : 2);
+    tower.orbGlowMesh.rotation.y -= dt * (tower.isCharging ? 6 : 1.5);
+    tower.orbGlowMat.opacity = tower.isCharging ? 0.55 + chargeT * 0.35 : 0.42;
+
+    const isAlert = tower.state === 'ALERT';
+    tower.eyeMat.color.setHex(isAlert ? COLORS.towerMageEyeAlert : COLORS.towerMageEyeIdle);
+    tower.beaconMat.color.setHex(isAlert ? COLORS.towerBeaconAlert : COLORS.towerBeaconIdle);
+    tower.coneMat.color.setHex(isAlert ? COLORS.towerConeAlert : COLORS.towerConeIdle);
+    tower.coneMat.opacity = isAlert ? 0.24 : 0.13;
+    tower.alertBadge.visible = isAlert;
+    if (isAlert) {
+      tower.alertBadge.rotation.y += dt * 5;
+      tower.alertBadgeMat.color.setHex(tower.isCharging ? COLORS.fireballCore : COLORS.towerConeAlert);
+    }
+  }
+
+  _updateFireballs(dt, player, paused) {
+    if (paused) return;
+
+    const hw = PLAYER.halfWidth;
+    const r = FIREBALL.hitRadius;
+    const rSq = r * r;
+
+    for (let i = this.fireballs.length - 1; i >= 0; i--) {
+      const fb = this.fireballs[i];
+      fb.age += dt;
+      if (fb.age >= FIREBALL.maxLifetime) {
+        this.scene.remove(fb.group);
+        disposeGroup(fb.group);
+        this.fireballs.splice(i, 1);
+        continue;
+      }
+
+      let removed = false;
+      const subDt = dt * 0.5;
+      for (let s = 0; s < 2; s++) {
+        fb.x += fb.vx * subDt;
+        fb.y += fb.vy * subDt;
+        fb.z += fb.vz * subDt;
+
+        // Sphere vs player AABB collision
+        const clampedX = Math.max(player.x - hw, Math.min(fb.x, player.x + hw));
+        const clampedY = Math.max(player.y, Math.min(fb.y, player.y + player.height));
+        const clampedZ = Math.max(player.z - hw, Math.min(fb.z, player.z + hw));
+        const dx = fb.x - clampedX;
+        const dy = fb.y - clampedY;
+        const dz = fb.z - clampedZ;
+        if (dx * dx + dy * dy + dz * dz <= rSq) {
+          player.takeDamage(FIREBALL.damage, fb.vx, fb.vz);
+          this._spawnFireVfx(fb.x, fb.y, fb.z, 10, true);
+          if (this.sfx && this.sfx.playFireballImpact) this.sfx.playFireballImpact();
+          this.scene.remove(fb.group);
+          disposeGroup(fb.group);
+          this.fireballs.splice(i, 1);
+          removed = true;
+          break;
+        }
+
+        // Solid terrain / cover collision
+        if (this.world.isSolid(fb.x, fb.y, fb.z)) {
+          this._spawnFireVfx(fb.x, fb.y, fb.z, 8, true);
+          if (this.sfx && this.sfx.playFireballImpact) this.sfx.playFireballImpact();
+          this.scene.remove(fb.group);
+          disposeGroup(fb.group);
+          this.fireballs.splice(i, 1);
+          removed = true;
+          break;
+        }
+      }
+
+      if (removed) continue;
+
+      fb.group.position.set(fb.x, fb.y, fb.z);
+      fb.outer.rotation.x += dt * 7;
+      fb.outer.rotation.y += dt * 9;
+      fb.core.rotation.y -= dt * 6;
+      fb.glow.scale.setScalar(0.92 + Math.sin(this.elapsed * 26 + i) * 0.14);
+
+      fb.trailTimer += dt;
+      if (fb.trailTimer >= FIREBALL.trailInterval) {
+        fb.trailTimer = 0;
+        this._spawnFireVfx(fb.x, fb.y, fb.z, 1, false);
+      }
+    }
+  }
+
+  _updateVfx(dt) {
+    for (let i = this.vfx.length - 1; i >= 0; i--) {
+      const p = this.vfx[i];
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        this.scene.remove(p.mesh);
+        if (p.mesh.geometry) p.mesh.geometry.dispose();
+        if (p.mesh.material) p.mesh.material.dispose();
+        this.vfx.splice(i, 1);
+        continue;
+      }
+
+      const life = 1 - p.age / p.maxAge;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      p.mesh.scale.setScalar(Math.max(0.05, life));
+      p.mat.opacity = life * p.baseOpacity;
+    }
   }
 
   _updateNpc(npc, dt, player, playerEyePos, smokeClouds, isSolid, paused) {
