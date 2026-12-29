@@ -2,6 +2,8 @@
 
 A zero-build, procedural 3D stealth-exploration game built with Vanilla ES Modules and Three.js.
 
+**Play online:** https://samizard-1.github.io/voxel_scout/
+
 ## How to Start the Game
 
 No build step or `npm install` is required. Serve the project directory over HTTP (required for ES modules) and open it in your browser:
@@ -52,7 +54,7 @@ Voxel Scout includes a separated **Mobile Touch Mode**, offline Service Worker (
 1. Push the repository to GitHub (`main` branch).
 2. Open **Settings → Pages**.
 3. Under **Build and deployment**, select **Deploy from a branch**, pick **`main`** and **`/ (root)`**, and click **Save**.
-4. Wait ~1 minute for it to publish at **`https://gnieuwenhuis.github.io/voxel_scout/`**.
+4. Wait ~1 minute for it to publish at **`https://samizard-1.github.io/voxel_scout/`**.
 
 ### Installing on Your Phone
 
