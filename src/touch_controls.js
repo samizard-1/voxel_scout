@@ -117,6 +117,7 @@ export class TouchControls {
   _bindEvents() {
     const preventContext = (e) => e.preventDefault();
     this.mountEl.addEventListener('contextmenu', preventContext);
+    this.mountEl.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
 
     const onFirstGesture = () => {
       if (this.sfx) this.sfx.unlock();

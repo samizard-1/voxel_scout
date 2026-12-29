@@ -1,6 +1,6 @@
 // Offline Service Worker for Voxel Scout (relative paths for root & GitHub Pages subpaths)
 
-const CACHE_NAME = 'voxel-scout-v1';
+const CACHE_NAME = 'voxel-scout-v2';
 
 const APP_SHELL = [
   './',
