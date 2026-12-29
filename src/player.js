@@ -35,12 +35,13 @@ function lerpAngle(a, b, t) {
 }
 
 export class PlayerController {
-  constructor(scene, camera, domElement, world, sfx) {
+  constructor(scene, camera, domElement, world, sfx, { isTouchMode = false } = {}) {
     this.scene = scene;
     this.camera = camera;
     this.domElement = domElement;
     this.world = world;
     this.sfx = sfx;
+    this.isTouchMode = Boolean(isTouchMode);
 
     this.keys = new Set();
     this._spaceJustPressed = false;
@@ -65,6 +66,7 @@ export class PlayerController {
     this.knockVz = 0;
 
     this.yaw = SPAWN.initialYaw;
+    this.facingYaw = SPAWN.initialYaw;
     this.pitch = -0.18;
     this.grounded = false;
     this.isSneaking = false;
@@ -502,6 +504,7 @@ export class PlayerController {
     this.knockVx = 0;
     this.knockVz = 0;
     this.yaw = SPAWN.initialYaw;
+    this.facingYaw = SPAWN.initialYaw;
     this.pitch = -0.2;
     this.grounded = true;
     this.isSneaking = false;
@@ -591,8 +594,9 @@ export class PlayerController {
    * Detects a vertical climbable solid block directly ahead of the ninja.
    */
   _findClimbableWall(dirX, dirZ) {
-    const fwdX = -Math.sin(this.yaw);
-    const fwdZ = -Math.cos(this.yaw);
+    const refYaw = this.isTouchMode && this.cameraMode === 'third' ? this.facingYaw : this.yaw;
+    const fwdX = -Math.sin(refYaw);
+    const fwdZ = -Math.cos(refYaw);
     const probes = [];
     if (Math.hypot(dirX, dirZ) > 0.1) {
       probes.push([dirX, dirZ]);
@@ -1025,8 +1029,10 @@ export class PlayerController {
       this.dashTimer = PLAYER.dashDuration;
       this.dashCooldown = PLAYER.dashCooldown;
       this.dashAfterimageTimer = 0;
-      this.dashDirX = dirLen > 0.1 ? dirX : fwdX;
-      this.dashDirZ = dirLen > 0.1 ? dirZ : fwdZ;
+      const dashRefYaw =
+        this.isTouchMode && this.cameraMode === 'third' ? this.facingYaw : this.yaw;
+      this.dashDirX = dirLen > 0.1 ? dirX : -Math.sin(dashRefYaw);
+      this.dashDirZ = dirLen > 0.1 ? dirZ : -Math.cos(dashRefYaw);
 
       // Dashing in water launches you onto the surface into a chakra water-run!
       const curWaterDepth = this.world.getWaterDepthAt(this.x, this.z);
@@ -1054,6 +1060,25 @@ export class PlayerController {
       if (this.dashTimer <= 0) {
         this.isDashing = false;
       }
+    }
+
+    // Smoothly turn character toward movement direction in 3rd-person touch mode (PC stays locked to camera yaw)
+    if (this.isTouchMode && this.cameraMode === 'third') {
+      if (this.isDashing) {
+        this.facingYaw = lerpAngle(
+          this.facingYaw,
+          Math.atan2(-this.dashDirX, -this.dashDirZ),
+          Math.min(1, dt * 18),
+        );
+      } else if (dirLen > 0.1) {
+        this.facingYaw = lerpAngle(
+          this.facingYaw,
+          Math.atan2(-dirX, -dirZ),
+          Math.min(1, dt * 14),
+        );
+      }
+    } else {
+      this.facingYaw = this.yaw;
     }
 
     // --- 3. Wall-Scaling (Option A: Hold Space into a wall -> climb + auto-mantle) ---
@@ -1415,12 +1440,14 @@ export class PlayerController {
   _syncVisuals(dt, horizSpeed = 0) {
     this.mesh.position.set(this.x, this.y, this.z);
 
-    // Face the wall cleanly while climbing, else face yaw
+    // Face the wall cleanly while climbing; in 3rd-person touch mode face movement direction, else camera yaw
     if (this.isClimbing && this.climbWall) {
       const wallYaw = Math.atan2(this.climbWall.nx, this.climbWall.nz);
       this.mesh.rotation.y = wallYaw;
+      this.facingYaw = wallYaw;
     } else {
-      this.mesh.rotation.y = this.yaw;
+      this.mesh.rotation.y =
+        this.isTouchMode && this.cameraMode === 'third' ? this.facingYaw : this.yaw;
     }
 
     this._syncVisibility();

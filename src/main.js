@@ -219,7 +219,7 @@ if (isTouchMode) {
 const sfx = new SoundFX();
 const world = new VoxelWorld(scene, DEFAULT_SEED);
 const entities = new EntityManager(scene, world, sfx, { noEnemies });
-const player = new PlayerController(scene, camera, renderer.domElement, world, sfx);
+const player = new PlayerController(scene, camera, renderer.domElement, world, sfx, { isTouchMode });
 
 let score = 0;
 let gameOver = false;
@@ -486,6 +486,8 @@ Object.defineProperties(gameDebug, {
   gameOver: { get: () => gameOver, enumerable: true },
   touchMode: { get: () => isTouchMode, enumerable: true },
   portraitBlocked: { get: () => portraitBlocked, enumerable: true },
+  playerYaw: { get: () => Number(player.yaw.toFixed(4)), enumerable: true },
+  playerFacingYaw: { get: () => Number(player.facingYaw.toFixed(4)), enumerable: true },
 });
 Object.freeze(gameDebug);
 Object.defineProperty(window, '__GAME__', {
