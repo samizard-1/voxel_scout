@@ -1,6 +1,6 @@
 // Offline Service Worker for Voxel Scout (relative paths for root & GitHub Pages subpaths)
 
-const CACHE_NAME = 'voxel-scout-v2';
+const CACHE_NAME = 'voxel-scout-v3';
 
 const APP_SHELL = [
   './',
@@ -27,7 +27,16 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll([...APP_SHELL, ...IMMUTABLE_ASSETS]))
+      .then((cache) =>
+        Promise.all(
+          [...APP_SHELL, ...IMMUTABLE_ASSETS].map((url) =>
+            fetch(new Request(url, { cache: 'reload' })).then((res) => {
+              if (!res.ok) throw new Error(`Failed to precache ${url}: ${res.status}`);
+              return cache.put(url, res);
+            }),
+          ),
+        ),
+      )
       .then(() => self.skipWaiting()),
   );
 });
@@ -69,9 +78,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first with cache fallback for HTML, manifest, and game ES modules
+  // Network-first (bypassing stale HTTP disk cache) with cache fallback for HTML, manifest, and game ES modules
   event.respondWith(
-    fetch(request)
+    fetch(request, { cache: 'no-cache' })
       .then((response) => {
         if (response && response.ok) {
           const copy = response.clone();

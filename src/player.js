@@ -52,6 +52,7 @@ export class PlayerController {
     this.virtualMoveRight = 0;
     this.virtualJumpHeld = false;
     this.virtualSneakHeld = false;
+    this.virtualLookActive = false;
 
     this.pointerLocked = false;
     this.cameraMode = 'third'; // 'third' (default) | 'first'
@@ -433,6 +434,10 @@ export class PlayerController {
     this.virtualSneakHeld = Boolean(held);
   }
 
+  setVirtualLookActive(active) {
+    this.virtualLookActive = Boolean(active);
+  }
+
   triggerJump() {
     this._spaceJustPressed = true;
   }
@@ -455,6 +460,7 @@ export class PlayerController {
     this.virtualMoveRight = 0;
     this.virtualJumpHeld = false;
     this.virtualSneakHeld = false;
+    this.virtualLookActive = false;
     this._spaceJustPressed = false;
     this._dashJustPressed = false;
     this._smokeJustPressed = false;
@@ -953,6 +959,20 @@ export class PlayerController {
     }
     if (this.keys.has('KeyE')) {
       this.yaw -= PLAYER.turnSpeed * dt;
+    }
+
+    // Mobile camera auto-follow: smoothly turn camera behind player when steering with thumbstick
+    if (this.isTouchMode && !this.virtualLookActive) {
+      if (this.isClimbing && this.climbWall) {
+        const wallYaw = Math.atan2(this.climbWall.nx, this.climbWall.nz);
+        this.yaw = lerpAngle(this.yaw, wallYaw, Math.min(1, dt * 5));
+      } else if (!this.isMantling && Math.abs(this.virtualMoveRight) > 0.14) {
+        const turnRate =
+          this.virtualMoveForward >= -0.25
+            ? (PLAYER.touchAutoTurnSpeed ?? 2.15)
+            : (PLAYER.touchBackTurnSpeed ?? 1.35);
+        this.yaw -= this.virtualMoveRight * turnRate * dt;
+      }
     }
 
     // Smoke Bomb trigger (can cast even while sneaking or mid-air)

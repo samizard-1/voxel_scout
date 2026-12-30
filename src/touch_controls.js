@@ -114,6 +114,12 @@ export class TouchControls {
     this.mountEl.appendChild(this.actionsEl);
   }
 
+  _syncLookActive() {
+    if (typeof this.player.setVirtualLookActive === 'function') {
+      this.player.setVirtualLookActive(this.lookPointerId !== null || this.sneakPointerId !== null);
+    }
+  }
+
   _bindEvents() {
     const preventContext = (e) => e.preventDefault();
     this.mountEl.addEventListener('contextmenu', preventContext);
@@ -170,6 +176,7 @@ export class TouchControls {
       this.lookPointerId = e.pointerId;
       this.lookLastX = e.clientX;
       this.lookLastY = e.clientY;
+      this._syncLookActive();
       safeSetCapture(this.lookZone, e.pointerId);
     });
 
@@ -187,6 +194,7 @@ export class TouchControls {
       if (e.pointerId !== this.lookPointerId) return;
       safeReleaseCapture(this.lookZone, e.pointerId);
       this.lookPointerId = null;
+      this._syncLookActive();
     };
     this.lookZone.addEventListener('pointerup', releaseLook);
     this.lookZone.addEventListener('pointercancel', releaseLook);
@@ -223,6 +231,7 @@ export class TouchControls {
       this.sneakPointerId = e.pointerId;
       this.sneakLastX = e.clientX;
       this.sneakLastY = e.clientY;
+      this._syncLookActive();
       safeSetCapture(this.btnSneak, e.pointerId);
       this.btnSneak.classList.add('pressed');
       this.player.setVirtualSneakHeld(true);
@@ -242,6 +251,7 @@ export class TouchControls {
       if (e.pointerId !== this.sneakPointerId) return;
       safeReleaseCapture(this.btnSneak, e.pointerId);
       this.sneakPointerId = null;
+      this._syncLookActive();
       this.btnSneak.classList.remove('pressed');
       this.player.setVirtualSneakHeld(false);
     };
@@ -321,6 +331,7 @@ export class TouchControls {
     this.lookPointerId = null;
     this.jumpPointerId = null;
     this.sneakPointerId = null;
+    this._syncLookActive();
 
     this.stickBase.classList.remove('active');
     this.stickKnob.style.transform = 'translate(0px, 0px)';

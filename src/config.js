@@ -236,6 +236,8 @@ export const PLAYER = {
   standEyeHeight: 1.48,
   sneakEyeHeight: 0.85,
   turnSpeed: 2.3,
+  touchAutoTurnSpeed: 2.15,
+  touchBackTurnSpeed: 1.35,
   mouseSensitivity: 0.0024,
   maxHearts: 3,
   invulnDuration: 1.2,
